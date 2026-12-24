@@ -812,6 +812,62 @@ EOF
 # }
 
 
+@test "JWS ml-dsa-44" {
+    cat <<EOF | zexe jws_mldsa44.zen jws_es256.data
+Scenario 'w3c': jws
+Scenario 'qp': signature
+
+Given I have a 'string dictionary' named 'payload'
+
+When I create the mldsa44 key
+When I create the mldsa44 public key
+When I create jws header for 'ml-dsa-44' signature
+When I create jws signature of header 'jws header' and payload 'payload'
+When I create jws detached signature of header 'jws header' and payload 'payload'
+
+Then print the 'jws signature'
+Then print the 'jws detached signature'
+Then print the 'mldsa44 public key'
+Then print the 'payload'
+EOF
+    save_output jws_mldsa44.json
+    cat <<EOF | zexe verify_jws_mldsa44.zen jws_mldsa44.json
+Scenario 'w3c': jws
+Scenario 'qp': signature verification
+
+Given I have a 'string' named 'jws signature'
+and I have a 'string' named 'jws detached signature'
+and I have a 'mldsa44 public key'
+and I have a 'string dictionary' named 'payload'
+
+When I verify 'payload' has a jws signature in 'jws detached signature'
+When I verify the jws signature in 'jws signature'
+
+Then print the string 'signature verified'
+EOF
+    save_output verify_jws_mldsa44.json
+    assert_output '{"output":["signature_verified"]}'
+}
+
+@test "fail to verify JWS ml-dsa-44 with a different payload" {
+    jq -c '.payload.iss = "jim"' $BATS_FILE_TMPDIR/jws_mldsa44.json > $BATS_FILE_TMPDIR/jws_mldsa44_tampered.json
+    cat <<EOF | save_asset verify_jws_mldsa44_fail.zen
+Scenario 'w3c': jws
+Scenario 'qp': signature verification
+
+Given I have a 'string' named 'jws detached signature'
+and I have a 'mldsa44 public key'
+and I have a 'string dictionary' named 'payload'
+
+When I verify 'payload' has a jws signature in 'jws detached signature'
+
+Then print the string 'signature verified'
+EOF
+    run $ZENROOM_EXECUTABLE -z -a jws_mldsa44_tampered.json verify_jws_mldsa44_fail.zen
+    assert_failure
+    assert_output --partial 'Invalid JWS signature'
+}
+
 @test "create jws header for es256 signature with public key" {
     cat <<EOF | zexe jws_header_with_pk.zen jws_es256.data
 Scenario 'w3c': jws
