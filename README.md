@@ -8,21 +8,48 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Zenroom crypto VM <!-- omit in toc -->
 
-## No-code cryptographic virtual machine <!-- omit in toc -->
+## A small, portable cryptographic virtual machine <!-- omit in toc -->
 
 <a href="https://zenroom.org">
-  <img src="docs/_media/images/zenroom_logotype.png" width="1000">
+  <img src="docs/_media/images/zenroom_logotype.png" width="1000" alt="Zenroom">
 </a>
 </div>
 <br><br>
 
-## 📋 Zenroom Features <!-- omit in toc -->
+Zenroom brings **crypto agility** to existing software. Embed the virtual
+machine in your application and write your cryptographic procedures in
+**Zencode**, a language you can read almost like English.
 
-Zenroom is a **tiny, portable, and fully isolated crypto VM** for building privacy-preserving applications, smart contracts, and secure data workflows.
+A Zencode contract says what data you have, what you want to do with it
+and what to return. The very same text you read and review runs on a phone,
+in a web browser or on a server.
 
-It runs deterministically across platforms — from browsers and mobile apps to embedded devices, cloud services, and blockchains — with **no external dependencies** and a small runtime footprint.
+We've been developing Zenroom at [Dyne.org](https://dyne.org) since 2017.
+Now in its fifth stable release series, Zenroom is part of projects as
+diverse as the [DIDROOM](https://didroom.com) digital identity wallet
+and [Zexec](https://github.com/dyne/zexec), which runs signed commands
+on remote machines.
 
-With **Zencode**, Zenroom lets developers express cryptographic logic in a human-readable language, making advanced operations such as signatures, hashing, zero-knowledge proofs, credentials, and blockchain interoperability easier to write, review, and deploy.
+## 🔑 Crypto agility
+
+Suppose your application signs documents with Ed25519. You want to start
+signing new documents with a post-quantum algorithm. What happens to all
+the documents you signed yesterday?
+
+With Zenroom you can keep the contract that verifies the old signatures
+and write a new one for ML-DSA-44. Your application calls `zencode_exec`
+in both cases. You can review, test and version the contracts separately
+and share them across applications.
+
+You'll need a new key pair. You'll also want to agree with your partners
+on which signatures to accept and from what date. The code that calls
+Zenroom can stay the same.
+
+If you only need a signature, the [C API](src/zenroom.h) and
+[JavaScript bindings](bindings/javascript/) also let you select Ed25519,
+ECDSA on P-256 or ML-DSA-44 by name. For more elaborate contracts, Zencode
+can combine signatures with encryption, zero-knowledge proofs and selective
+disclosure of credentials. You can also program the VM in Lua.
 
 ---
 
@@ -30,6 +57,7 @@ With **Zencode**, Zenroom lets developers express cryptographic logic in a human
 
 ### 🚩 Table of contents <!-- omit in toc -->
 
+- [🔑 Crypto agility](#-crypto-agility)
 - [🎮 Quick start](#-quick-start)
 - [💾 Build](#-build)
 - [🧩 Projects using Zenroom](#-projects-using-zenroom)
@@ -43,62 +71,71 @@ With **Zencode**, Zenroom lets developers express cryptographic logic in a human
 ---
 ## 🎮 Quick start
 
-Read the [documentation](https://dev.zenroom.org/) and run quick examples using the online IDE powered by Zenroom: [ApiRoom](https://apiroom.net).
+Let's sign a message. Copy this contract into the Zencode tab in
+[ApiRoom](https://apiroom.net) and press **Play**, or save it as `sign.zen`
+and run `./zenroom -z sign.zen`.
+
+```gherkin
+Scenario eddsa
+Given I am known as 'Alice'
+When I create the eddsa key
+and I create the eddsa public key
+and I write string 'Ciao' in 'message'
+and I create the eddsa signature of 'message'
+Then print the 'message' as 'string'
+and print the 'eddsa public key'
+and print the 'eddsa signature'
+```
+
+Zenroom prints a JSON object with the message, Alice's public key and her
+signature. The secret key stays in the VM. This example creates a fresh
+key pair each time you run it.
+
+Try changing the first line to `Scenario qp` and replacing `eddsa` with
+`mldsa44` in the rest of the contract. Compare the sizes of the two public
+keys and signatures. For examples that use a keyring and verify the
+signature, see the [EdDSA](test/zencode/generic_eddsa.bats) and
+[ML-DSA-44](test/zencode/generic_mldsa44.bats) tests.
+
 <div align=center>
-<img src="docs/_media/images/apiroom/apiroomExampleREADME.png" width=80%>
+<img src="docs/_media/images/apiroom/apiroomExampleREADME.png" width=80% alt="The ApiRoom editor">
 </div>
+
+Read the [Zencode cookbook](https://dev.zenroom.org/#/pages/zencode-cookbook-intro)
+or follow the [embedding guide](https://dev.zenroom.org/#/pages/how-to-embed)
+to call Zenroom from your application. You'll find [language bindings](bindings/)
+for JavaScript, Python, Go, Rust and more.
 
 **[🔝 back to top](#toc)**
 
 ---
 ## 💾 Build
 
-After have installed the following dependencies:
-* makefile
-* cmake
-* gcc
-* libreadline-dev
-* xxd
+On GNU/Linux you'll need Git, GNU Make, CMake, GCC and G++ with C++20
+support, the Readline development headers, curl and xxd.
 
-You can build zenroom as executable or C library. There are various build targets, just type make to have a list:
-
-```
-✨ Welcome to the Zenroom build system
-🛟 Usage: make <target>
-👇🏽 List of targets:
- posix-exe        Dynamic executable for generic POSIX
- posix-lib        Dynamic library for generic POSIX
- linux-exe        Dynamic executable for GNU/Linux
- linux-lib        Dynamic library for GNU/Linux
- debug-asan       Address sanitizer debug build
- debug-gprof      Address sanitizer debug build
- musl             Static executable for Musl
- win-exe          Executable for Windows x86 64bit
- win-dll          Dynamic lib (DLL) for Windows x86 64bit
- osx-exe          Executable for Apple MacOS
- osx-lib          Library for Apple MacOS native
- ios-armv7        Libraries for Apple iOS native armv7
- ios-arm64        Libraries for Apple iOS native arm64
- ios-sim          Libraries for Apple iOS simulator on XCode
- node-wasm        WebAssembly (WASM) for Javascript in-browser (Emscripten)
- check            Run tests using the current binary executable build
- check-js         Run tests using the WASM build for Node
- check-osx        Run tests using the OSX binary executable build
+```sh
+make linux-exe
+./zenroom -z sign.zen
 ```
 
-Optional dependencies are:
-* [dyne musl-gcc](https://github.com/dyne/musl/) to build the musl target
-* [Emscripten](https://emscripten.org/) for wasm builds
+To embed Zenroom as a shared library, run `make linux-lib`. This builds
+`libzenroom.so`. The public interface is in [zenroom.h](src/zenroom.h).
+
+Run `make` to list all targets. Use [Emscripten](https://emscripten.org/)
+and Yarn for `make node-wasm`, or [Dyne's musl toolchain](https://github.com/dyne/musl/)
+for `make musl`. See [Building from source](https://dev.zenroom.org/#/pages/how-to-build)
+for other platforms.
 
 **[🔝 back to top](#toc)**
 
 ---
 ## 🧩 Projects using Zenroom
 
-Many applications already include Zenroom and use the Zencode language:
+Here are some of the projects built with Zenroom and Zencode.
 
 - [CREDIMI: EUDI-ARF wallet certification](https://credimi.io)
-- [DIDROOM: EUDI and W3C VC wallet, verifier and issuer dashboard](https://didroom.com) 
+- [DIDROOM: EUDI and W3C VC wallet, verifier and issuer dashboard](https://didroom.com)
 - [W3C compatible Distributed Identity did:dyne](https://did.dyne.org)
 - [Global Passport Project](https://globalpassportproject.org)
 - [Keypairoom mnemonic deterministic and private keypairs](https://github.com/LedgerProject/keypairoom)
@@ -123,20 +160,20 @@ Many applications already include Zenroom and use the Zencode language:
 - 2019 - Stable release series `v1` (now EOL)
 - 2022 - Stable release series [v2](https://github.com/dyne/Zenroom/tree/v2) until LTS `v2.22.1`
 - 2023 - Stable release series [v3](https://github.com/dyne/Zenroom/tree/v3) until LTS `v3.23.4`
-- 2024 - Stable release series [v4](https://github.com/dyne/Zenroom/tree/v4) until LTS `v4.47.0`
-- 2025 - Current stable `v5` (latest HEAD)
+- 2023–2024 - Stable release series [v4](https://github.com/dyne/Zenroom/tree/v4) until LTS `v4.47.0`
+- 2025 - Start of the [v5 release series](https://github.com/dyne/Zenroom/releases/tag/v5.0.0)
+
+See the [releases](https://github.com/dyne/Zenroom/releases) for downloads and changes.
 
 **[🔝 back to top](#toc)**
 
 ---
 ## 👤 Contributing
 
-1.  🔀 [FORK IT](../../fork)
-2.  Create your feature branch `git checkout -b feature/branch`
-3.  Commit your changes `git commit -am 'feat: New feature\ncloses #398'`
-4.  Push to the branch `git push origin feature/branch`
-5.  Create a new Pull Request `gh pr create -f`
-6.  🙏 Thank you
+[Fork Zenroom](../../fork), make your changes on a branch and send us a
+pull request. A small contract or a test that shows what changed helps us
+review your contribution. See [AGENTS.md](AGENTS.md) for a guide to the
+source and instructions for running the tests. Thank you!
 
 **[🔝 back to top](#toc)**
 
