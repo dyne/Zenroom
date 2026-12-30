@@ -20,7 +20,6 @@
   - [Scenario 'eddsa': signature](/pages/zencode-scenarios-eddsa "Zencode eddsa")
   - [Scenario 'bbs': signature, zero knowledge proof](/pages/zencode-scenarios-bbs "Zencode BBS")
   - [Scenario 'petition': cryptographic petition](/pages/zencode-scenarios-petition "Zencode petition")
-  - [Scenario 'dp3t': proximity tracing](/pages/zencode-scenario-dp3t "Zencode dp3t")
   - [Scenario 'secshare': secret sharing](/pages/zencode-scenario-secShare "Zencode secret share")
   - [Scenario 'pvss': publicly verifiable secret sharing](/pages/zencode-scenario-pvss.md "Zencode pvss")
   - [Scenario 'w3c': Verifiable Credentials](/pages/zencode-cookbook-w3c-vc "W3C Verifiable Credentials")

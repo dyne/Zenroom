@@ -124,12 +124,6 @@ petition:
   - when: create a petition tally
   - when: count the petition results
 ### [petition]
-### [dp3t]
-dp3t:
-  - when: renew the secret day key to a new day
-  - when: create the ephemeral ids for today
-  - when: create the proximity tracing of infected ids
-### [dp3t]
 ### [secshare]
 secshare:
   - when: create the secret shares of '' with '' quorum ''

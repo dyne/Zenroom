@@ -55,10 +55,6 @@ echo "### [petition]" >> $FILE
 echo $(_parse petition when) | yq -y . >> $FILE
 echo "### [petition]" >> $FILE
 
-echo "### [dp3t]" >> $FILE
-echo $(_parse dp3t when) | yq -y . >> $FILE
-echo "### [dp3t]" >> $FILE
-
 echo "### [secshare]" >> $FILE
 echo $(_parse secshare when) | yq -y . >> $FILE
 echo "### [secshare]" >> $FILE

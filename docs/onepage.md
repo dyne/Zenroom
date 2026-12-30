@@ -3405,19 +3405,6 @@ Three more are in the work and they are:
 
 **Zero knowledge proof** and **attribute based credential** cryptography are detailed in [scenario 'credential' manual](/pages/zencode-scenario-credentials)
 
-
-# DP3T: Proximity Tracing
-
-
-Following up [this popular post on how to make decentralized privacy-preserving proximity tracing using zencode](https://medium.com/@jaromil/decentralized-privacy-preserving-proximity-tracing-cryptography-made-easy-af0a6ae48640) this documentation will go through implementation details.
-
-The Decentralized Privacy-Preserving Proximity Tracing (DP-3T) protocol is described in the [DP-3T Whitepaper](https://github.com/DP-3T/documents/).
-
-If you are a mobile app developer or a tech-savvy person in general, someone that can read and experiment with a shell script or javascript or someone curious enough to know more how applied cryptography works, then read on and you’ll be surprised how easy this is.
-
-![Processing and storing of observed ​Ephemeral IDs (artwork by Wouter Lueks)](https://github.com/DP-3T/documents/raw/master/graphics/decentralized_contact_tracing/whitepaper_figureAA_processing_storing_ephIDs.png)
-
-The scenario **dp3t** is detailed in the [scenario 'dp3t' manual](/pages/zencode-scenario-dp3t).
 # Scenario 'credentials': Zero knowledge Proof and Attribute Based Credentials
 
 ![Alice in Wonderland](../_media/images/alice_with_cards-sm.jpg) 
@@ -3770,7 +3757,6 @@ Error: File './pages/zencode-scenarios-ecdh' not found.
 Error: File './pages/zencode-scenarios-eddsa' not found.
 Error: File './pages/zencode-scenarios-bbs' not found.
 Error: File './pages/zencode-scenarios-petition' not found.
-Error: File './pages/zencode-scenario-dp3t' not found.
 Error: File './pages/zencode-scenario-secShare' not found.
 # Scenario 'pvss': sharing a secret in parts with publicly verifiable proofs
 
@@ -7785,13 +7771,6 @@ create credentials
 create issuer key
 create issuer public key
 verify credential proof
-```
-- `dp3t`
-
-```
-create ephemeral ids for today
-create proximity tracing of infected ids
-renew secret day key to a new day
 ```
 - `ecdh`
 
