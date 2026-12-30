@@ -87,4 +87,22 @@ libzenroom.dylib: deps ${ZEN_SOURCES}
 	${cxx} ${cflags} -shared ${ZEN_SOURCES} -dynamiclib \
 		-o $@ ${ldflags} ${TARGET_LDADD}
 
+milagro_header := ${pwd}/lib/milagro-crypto-c/build/include/amcl.h
+ifneq ($(filter milagro,${TARGET_BUILD_DEPS}),)
+# Refresh both timestamps after CMake has checked its own dependencies.
+${milagro_core} ${milagro_header}: milagro
+	@test -r "$@"
+endif
+
+${ZEN_SOURCES} ${cli_sources}: ${milagro_header}
+zenroom lua-exec zencode-exec libzenroom.so libzenroom.dylib: ${milagro_core}
+
+milagro_test_build ?= ${pwd}/lib/milagro-crypto-c/test/build
+.PHONY: check-milagro
+check-milagro:
+	cmake -S lib/milagro-crypto-c -B "${milagro_test_build}" \
+		-DCMAKE_C_COMPILER=${cc} ${milagro_cmake_flags} -DBUILD_TESTING=ON
+	cmake --build "${milagro_test_build}" --target test_aes_ctr_process
+	cd "${milagro_test_build}" && ctest -R '^test_aes_ctr_process$$' --output-on-failure --no-tests=error
+
 include build/deps.mk

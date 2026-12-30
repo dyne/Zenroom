@@ -75,18 +75,22 @@ node-wasm: ## WebAssembly (WASM) for Javascript in-browser (Emscripten)
 	yarn --cwd bindings/javascript
 	yarn --cwd bindings/javascript build
 
-check: check-rng-no-bypass check-build-config ## Run tests using the current binary executable build
+check: check-rng-no-bypass check-build-config check-milagro ## Run tests using the current binary executable build
 	meson setup meson/ build/ -D \
 	"tests=['determinism','vectors','lua','zkcc','zencode','blockchain','bindings','api']"
 	ninja -C meson test
 
-.PHONY: check-rng-no-bypass check-build-config
+.PHONY: check-rng-no-bypass check-build-config check-milagro
 
 check-rng-no-bypass: ## Reject unapproved runtime OS RNG calls
 	./test/rng/no-bypass.sh
 
 check-build-config: ## Check cross-build configuration invariants
 	test/bats/bin/bats test/build/android_flags.bats
+
+check-milagro: ## Run the native Milagro AES-CTR test in a dedicated build
+	$(MAKE) -f build/posix.mk check-milagro
+
 wrap-js: # Generate the ./zenroom exec wrapper on node-wasm builds
 	$(info Generate JS wrapper in ./zenroom)
 	@sed 's@=ROOT=@'"${pwd}"'@' test/zexe_js_wrapper.sh > zenroom
@@ -132,7 +136,7 @@ clean:
 	$(MAKE) clean -C ${pwd}/lib/mlkem
 	$(MAKE) clean -C ${pwd}/lib/longfellow-zk
 	$(MAKE) clean -C ${pwd}/lib/zk-circuit-lang
-	rm -rf ${pwd}/lib/milagro-crypto-c/build
+	rm -rf ${pwd}/lib/milagro-crypto-c/build ${pwd}/lib/milagro-crypto-c/test/build
 	$(MAKE) clean -C ${pwd}/src
 	if [ -d "bindings" ]; then $(MAKE) clean -C ${pwd}/bindings; fi
 	rm -f ${extras}/index.*

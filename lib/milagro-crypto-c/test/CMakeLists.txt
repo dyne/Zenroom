@@ -91,6 +91,11 @@ amcl_test(test_aes_decrypt_CTR_128  test_aes_decrypt.c amcl_core "SUCCESS" "aes/
 amcl_test(test_aes_decrypt_CTR_256  test_aes_decrypt.c amcl_core "SUCCESS" "aes/amcl_CTRMCL256.rsp"     "CTR")
 amcl_test(test_aes_decrypt_CFB1_256 test_aes_decrypt.c amcl_core "SUCCESS" "aes/CFB8MMT256.rsp"         "CFB1")
 
+add_executable(test_aes_ctr_process test_aes_ctr_process.c)
+target_link_libraries(test_aes_ctr_process PRIVATE amcl_core)
+add_test(NAME test_aes_ctr_process
+  COMMAND ${TARGET_SYSTEM_EMULATOR} $<TARGET_FILE:test_aes_ctr_process>)
+
 ################################################
 # Curve Tests
 ################################################
