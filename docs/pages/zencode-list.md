@@ -135,9 +135,6 @@ Each of the following scenario enable a set of sentences:
 - `credential`
 
 [](../_media/zencode_utterances_reworked.yaml ':include :fragment=credential :type=code gherkin')
-- `dp3t`
-
-[](../_media/zencode_utterances_reworked.yaml ':include :fragment=dp3t :type=code gherkin')
 - `ecdh`
 
 [](../_media/zencode_utterances_reworked.yaml ':include :fragment=ecdh :type=code gherkin')

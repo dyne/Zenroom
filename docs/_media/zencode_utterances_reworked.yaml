@@ -109,11 +109,6 @@ create verificationMethod of ''
 verify did document named ''
 verify did document named '' is signed by ''
 ### [did]
-### [dp3t]
-create ephemeral ids for today
-create proximity tracing of infected ids
-renew secret day key to a new day
-### [dp3t]
 ### [ecdh]
 create ecdh deterministic signature of ''
 create ecdh key
