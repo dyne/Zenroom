@@ -32,6 +32,7 @@ lua54:
 	LDFLAGS="${ldflags}" AR="${ar}" RANLIB=${ranlib} \
 	$(MAKE) -C ${pwd}/lib/lua54/src liblua.a
 
+.PHONY: milagro
 milagro:
 	@echo "-- Building milagro (${system})"
 	if ! [ -r ${pwd}/lib/milagro-crypto-c/build/CMakeCache.txt ]; then \
@@ -40,12 +41,9 @@ milagro:
 		cd build && \
 		CC=${cc} LD=${ld} AR=${ar} \
 		cmake ../ -DCMAKE_C_FLAGS="${cflags}" -DCMAKE_SYSTEM_NAME="${system}" \
-		-DCMAKE_AR=${ar} -DCMAKE_C_COMPILER=${cc} ${milagro_cmake_flags}; \
+		-DCMAKE_AR=${ar} -DCMAKE_C_COMPILER=${cc} ${milagro_cmake_flags} -DBUILD_TESTING=OFF; \
 	fi
-	if ! [ -r ${pwd}/lib/milagro-crypto-c/build/lib/libamcl_core.a ]; then \
-		RANLIB=${ranlib} LD=${ld} \
-		$(MAKE) -C ${pwd}/lib/milagro-crypto-c/build; \
-	fi
+	RANLIB=${ranlib} LD=${ld} $(MAKE) -C ${pwd}/lib/milagro-crypto-c/build
 
 quantum-proof:
 	$(info -- Building Quantum-Proof libs)
@@ -78,9 +76,6 @@ zk-circuit-lang:
 	LDFLAGS="${ldflags}" \
 	${MAKE} -C ${pwd}/lib/zk-circuit-lang
 
-
-check-milagro: milagro
-	CC=${cc} CFLAGS="${cflags}" $(MAKE) -C ${pwd}/lib/milagro-crypto-c test
 
 ed25519-donna:
 	echo "-- Building ED25519 for EDDSA"

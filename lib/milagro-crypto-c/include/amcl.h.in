@@ -528,6 +528,30 @@ extern unsign32 AMCL_(AES_encrypt)(amcl_aes *A,char *b );
 	@return 0, or overflow bytes from CFB mode
  */
 extern unsign32 AMCL_(AES_decrypt)(amcl_aes *A,char *b);
+/**
+ * @brief Encrypt or decrypt a complete message with AES-CTR.
+ *
+ * The first block uses the supplied counter. Each subsequent block uses the
+ * next value of the 128-bit big-endian counter, carrying from the last byte
+ * toward the first. The all-ones value may be used for the last block.
+ * A message that would require counter wrap is rejected before output is written.
+ * A partial final block uses only as many keystream bytes as it needs.
+ *
+ * All octet pointers must be non-NULL and each octet must satisfy
+ * 0 <= len <= max. A nonzero max requires a non-NULL val backed by at least
+ * max bytes. The caller supplies disjoint octets and backing storage.
+ *
+ * @param key AES key of exactly 16 or 32 bytes
+ * @param counter Initial counter of exactly 16 bytes
+ * @param input Plaintext or ciphertext
+ * @param output Destination with max >= input->len
+ * @return 1 on success, setting output->len to input->len (zero for empty input).
+ *         Only those output bytes are written. Returns 0 on invalid arguments
+ *         or counter wrap, leaving the output octet and its bytes unchanged.
+ *         Input octets and their bytes are unchanged in either case.
+ */
+extern int AMCL_(AES_CTR_PROCESS)(const octet *key, const octet *counter,
+                                 const octet *input, octet *output);
 /**	@brief Clean up after application of AES
  *
 	@param A an instance of the AMCL_AES

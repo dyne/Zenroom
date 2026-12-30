@@ -25,6 +25,7 @@ under the License.
  */
 
 #include <stdlib.h>
+#include <string.h>
 #include "arch.h"
 #include "amcl.h"
 
@@ -659,6 +660,91 @@ void AES_end(amcl_aes *a)
         a->f[i]=0;
 }
 
+/* Complete-message CTR uses its own big-endian counter sequence. */
+enum { CTR_BLOCK_BYTES = 16 };
+
+static bool ctr_octet_valid(const octet *value)
+{
+    return value != NULL && value->len >= 0 && value->len <= value->max
+           && (value->max == 0 || value->val != NULL);
+}
+
+/* Add a block offset, returning false if it exceeds the counter range. */
+static bool ctr_add(uchar *counter, size_t offset)
+{
+    for (int i = CTR_BLOCK_BYTES - 1; i >= 0 && offset != 0; i--)
+    {
+        size_t sum = counter[i] + (offset & 0xffu);
+        counter[i] = (uchar)sum;
+        offset = (offset >> 8) + (sum >> 8);
+    }
+    return offset == 0;
+}
+
+static void ctr_clear(void *buffer, size_t length)
+{
+    volatile uchar *bytes = buffer;
+    for (size_t i = 0; i < length; i++)
+        bytes[i] = 0;
+}
+
+int AMCL_(AES_CTR_PROCESS)(const octet *key, const octet *counter,
+                           const octet *input, octet *output)
+{
+    if (!ctr_octet_valid(key) || !ctr_octet_valid(counter)
+        || !ctr_octet_valid(input) || !ctr_octet_valid(output)
+        || (key->len != 16 && key->len != 32)
+        || counter->len != CTR_BLOCK_BYTES || output->max < input->len)
+        return 0;
+
+    if (input->len == 0)
+    {
+        output->len = 0;
+        return 1;
+    }
+
+    amcl_aes aes;
+    uchar next_counter[CTR_BLOCK_BYTES];
+    uchar block[CTR_BLOCK_BYTES];
+    const uchar *source = (const uchar *)input->val;
+    uchar *destination = (uchar *)output->val;
+    size_t remaining = (size_t)input->len;
+    int success = 0;
+
+    /* Validate the last counter before writing any output. */
+    memcpy(next_counter, counter->val, sizeof next_counter);
+    if (!ctr_add(next_counter, (remaining - 1) / sizeof block))
+        goto cleanup;
+
+    memcpy(next_counter, counter->val, sizeof next_counter);
+    if (!AES_init(&aes, ECB, key->len, key->val, NULL))
+        goto cleanup;
+
+    while (remaining != 0)
+    {
+        size_t count = remaining < sizeof block ? remaining : sizeof block;
+        memcpy(block, next_counter, sizeof block);
+        AES_ecb_encrypt(&aes, block);
+
+        for (size_t i = 0; i < count; i++)
+            destination[i] = source[i] ^ block[i];
+
+        source += count;
+        destination += count;
+        remaining -= count;
+        if (remaining != 0)
+            ctr_add(next_counter, 1);
+    }
+
+    output->len = input->len;
+    success = 1;
+
+cleanup:
+    ctr_clear(&aes, sizeof aes);
+    ctr_clear(next_counter, sizeof next_counter);
+    ctr_clear(block, sizeof block);
+    return success;
+}
 
 /*
 #include <stdio.h>
