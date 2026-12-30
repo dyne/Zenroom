@@ -10,6 +10,13 @@ else
     next_day=$(date -u -v+1d +"%Y-%m-%dT%H:%M:%SZ")
 fi
 
+zexe_with_fixture_time() {
+    local sideload="$TMP/dcql_fixture_time.lua"
+    # 2026-01-01T00:00:00Z is inside both signed SD-JWT validity windows.
+    printf '%s\n' "TIME_NOW_OVERRIDE = '1767225600'" > "$sideload"
+    ZENROOM_EXECUTABLE="$ZENROOM_EXECUTABLE -l $sideload" zexe "$@"
+}
+
 @test "DCQL: validate dcql_query structure" {
     # examples from https://openid.net/specs/openid-4-verifiable-presentations-1_0.html#appendix-D
     cat << EOF | save_asset example_dcql_query.data.json
@@ -513,7 +520,7 @@ EOF
     }
 }
 EOF
-    cat << EOF | zexe simple_dcsdjwt_dcql_query.zen simple_dcsdjwt_dcql_query.data.json simple_dcsdjwt_dcql_query.keys.json
+    cat << EOF | zexe_with_fixture_time simple_dcsdjwt_dcql_query.zen simple_dcsdjwt_dcql_query.data.json simple_dcsdjwt_dcql_query.keys.json
 Scenario 'dcql_query': test
 Given I have a 'dcql_query' named 'my_query'
 Given I have a 'string dictionary' named 'credentials_list'
@@ -674,6 +681,8 @@ EOF
 }
 
 @test "DCQL: select credentials matching a DCQL query (complex)" {
+    # Keep the LDP credentials valid at the clock used for the signed SD-JWT.
+    local fixture_valid_until=2026-01-02T00:00:00Z
     cat << EOF | save_asset dcql_query.keys.json
 {
     
@@ -798,7 +807,7 @@ EOF
                     "IDCredential"
                 ],
                 "issuer": "https://example.com/credential_issuer",
-                "validUntil": "$next_day",
+                "validUntil": "$fixture_valid_until",
                 "credentialSubject": {
                     "given_name": "Max",
                     "family_name": "Mustermann",
@@ -831,7 +840,7 @@ EOF
                     "IDCredential2"
                 ],
                 "issuer": "https://example.com/credential_issuer",
-                "validUntil": "$next_day",
+                "validUntil": "$fixture_valid_until",
                 "credentialSubject": {
                     "given_name": "Max",
                     "family_name": "Mustermann",
@@ -859,7 +868,7 @@ EOF
                     "not_existing_again"
                 ],
                 "issuer": "https://example.com/credential_issuer",
-                "validUntil": "$next_day",
+                "validUntil": "$fixture_valid_until",
                 "credentialSubject": {
                     "no_claim_again": "claim",
                 },
@@ -884,7 +893,7 @@ EOF
                     "NOT MATCHING TYPE"
                 ],
                 "issuer": "https://example.com/credential_issuer",
-                "validUntil": "$next_day",
+                "validUntil": "$fixture_valid_until",
                 "credentialSubject": {
                     "given_name": "Max",
                     "family_name": "Mustermann",
@@ -917,7 +926,7 @@ EOF
                     "IDCredential"
                 ],
                 "issuer": "https://example.com/credential_issuer",
-                "validUntil": "$next_day",
+                "validUntil": "$fixture_valid_until",
                 "credentialSubject": {
                     "given_name": "Max",
                     "family_name": "Mustermann",
@@ -945,7 +954,7 @@ EOF
     }
 }
 EOF
-    cat << EOF | zexe dcql_query.zen dcql_query.data.json dcql_query.keys.json
+    cat << EOF | zexe_with_fixture_time dcql_query.zen dcql_query.data.json dcql_query.keys.json
 Scenario 'dcql_query': test
 Given I have a 'dcql_query' named 'my_query'
 Given I have a 'string dictionary' named 'credentials_list'
@@ -953,7 +962,7 @@ When create the credentials from 'credentials_list' matching the dcql_query 'my_
 Then print the 'credentials'
 EOF
     save_output dcql_query.out.json
-    # done to avoid checking validUntil since it is time-dependent
+    # Compare the selected claims independently of the fixture's expiry date.
     clean_output=$(echo "$output" | sed -E 's/"validUntil":"[^"]*Z"/"validUntil":"IGNORED"/g')
     expected='{"credentials":[{"matching_credential_sets":[{"example_ldp_vc":[{"@context":["https://www.w3.org/2018/credentials/v1","https://www.w3.org/2018/credentials/examples/v1","https://w3id.org/security/data-integrity/v2"],"credentialSubject":{"address":{"country":"DE","locality":"Musterstadt","postal_code":"123456","street_address":"Sandanger 25"},"birthdate":"1998-01-11","family_name":"Mustermann","given_name":"Max"},"id":"https://example.com/credentials/1872","issuer":"https://example.com/credential_issuer","proof":{"created":"2025-03-19T15:30:15Z","cryptosuite":"eddsa-rdfc-2022","proofPurpose":"assertionMethod","proofValue":"not a real signature proof","type":"DataIntegrityProof","verificationMethod":"did:example:issuer#keys-1"},"type":["VerifiableCredential","IDCredential"],"validUntil":"IGNORED"}],"example_sd_jwt":["eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImRjK3NkLWp3dCJ9.eyJfc2QiOiBbInlvTFZfYmt0dWZtMHBFaGFiSi1Rd1VxYUM5RmNMYkxIMDYwUkNQWjViTzAiXSwgIl9zZF9hbGciOiAic2hhLTI1NiIsICJjbmYiOiB7Imp3ayI6IHsiY3J2IjogIlAtMjU2IiwgImt0eSI6ICJFQyIsICJ4IjogInpKLTR1d0VWVlYxQW9GcW1yZVlzUlh1SjhGbzVHRVVUeTZ0aklBdjdUcFkiLCAieSI6ICJWb1h2YTNUSkdzSjluOVlXNXcwamUwenpTaGZic3dBZ3pIcjVMRkJIM2xnIn19LCAiZXhwIjogMTc5MjE2NzU5OCwgImlhdCI6IDE3NjA2MzE1OTgsICJpc3MiOiAiaHR0cHM6Ly9pc3N1ZXIxLnplbnN3YXJtLmZvcmtib21iLmV1L2NyZWRlbnRpYWxfaXNzdWVyIiwgIm5iZiI6IDE3NjA2MzE1OTgsICJzdWIiOiAiZGlkOmR5bmU6c2FuZGJveC5zaWducm9vbTo0S0V5bVdnTERVZjFMTmNrZXhZOTZkZkt6NXZINzlkaURla2dMTVI5RldwSCIsICJ0eXBlIjogImRpc2NvdW50X2Zyb21fdm91Y2hlciJ9.oREhEn5mspszmYxJOYAyWV8WoAsC4A6ymf-TWEBhXAokFGYmgd0doIJZvbVdYKyRkuvte6dNJnbymhN5xUhdlQ~WyJFSmw3N2lEa1Mzc2tIQURPaTFSN1VBIiwgImhhc19kaXNjb3VudF9mcm9tX3ZvdWNoZXIiLCAxMF0~","eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImRjK3NkLWp3dCJ9.eyJfc2QiOiBbInlvTFZfYmt0dWZtMHBFaGFiSi1Rd1VxYUM5RmNMYkxIMDYwUkNQWjViTzAiXSwgIl9zZF9hbGciOiAic2hhLTI1NiIsICJjbmYiOiB7Imp3ayI6IHsiY3J2IjogIlAtMjU2IiwgImt0eSI6ICJFQyIsICJ4IjogInpKLTR1d0VWVlYxQW9GcW1yZVlzUlh1SjhGbzVHRVVUeTZ0aklBdjdUcFkiLCAieSI6ICJWb1h2YTNUSkdzSjluOVlXNXcwamUwenpTaGZic3dBZ3pIcjVMRkJIM2xnIn19LCAiZXhwIjogMTc5MjE2NzU5OCwgImlhdCI6IDE3NjA2MzE1OTgsICJpc3MiOiAiaHR0cHM6Ly9pc3N1ZXIxLnplbnN3YXJtLmZvcmtib21iLmV1L2NyZWRlbnRpYWxfaXNzdWVyIiwgIm5iZiI6IDE3NjA2MzE1OTgsICJzdWIiOiAiZGlkOmR5bmU6c2FuZGJveC5zaWducm9vbTo0S0V5bVdnTERVZjFMTmNrZXhZOTZkZkt6NXZINzlkaURla2dMTVI5RldwSCIsICJ0eXBlIjogImRpc2NvdW50X2Zyb21fdm91Y2hlciJ9.oREhEn5mspszmYxJOYAyWV8WoAsC4A6ymf-TWEBhXAokFGYmgd0doIJZvbVdYKyRkuvte6dNJnbymhN5xUhdlQ~"]},{"example_ldp_vc_2":[{"@context":["https://www.w3.org/2018/credentials/v1","https://www.w3.org/2018/credentials/examples/v1","https://w3id.org/security/data-integrity/v2"],"credentialSubject":{"birthdate":"1998-01-11","family_name":"Mustermann","given_name":"Max","locality":"Musterstadt"},"id":"https://example.com/credentials/1872","issuer":"https://example.com/credential_issuer","proof":{"created":"2025-03-19T15:30:15Z","cryptosuite":"eddsa-rdfc-2022","proofPurpose":"assertionMethod","proofValue":"not a real signature proof","type":"DataIntegrityProof","verificationMethod":"did:example:issuer#keys-1"},"type":["VerifiableCredential","IDCredential2"],"validUntil":"IGNORED"}],"example_sd_jwt":["eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImRjK3NkLWp3dCJ9.eyJfc2QiOiBbInlvTFZfYmt0dWZtMHBFaGFiSi1Rd1VxYUM5RmNMYkxIMDYwUkNQWjViTzAiXSwgIl9zZF9hbGciOiAic2hhLTI1NiIsICJjbmYiOiB7Imp3ayI6IHsiY3J2IjogIlAtMjU2IiwgImt0eSI6ICJFQyIsICJ4IjogInpKLTR1d0VWVlYxQW9GcW1yZVlzUlh1SjhGbzVHRVVUeTZ0aklBdjdUcFkiLCAieSI6ICJWb1h2YTNUSkdzSjluOVlXNXcwamUwenpTaGZic3dBZ3pIcjVMRkJIM2xnIn19LCAiZXhwIjogMTc5MjE2NzU5OCwgImlhdCI6IDE3NjA2MzE1OTgsICJpc3MiOiAiaHR0cHM6Ly9pc3N1ZXIxLnplbnN3YXJtLmZvcmtib21iLmV1L2NyZWRlbnRpYWxfaXNzdWVyIiwgIm5iZiI6IDE3NjA2MzE1OTgsICJzdWIiOiAiZGlkOmR5bmU6c2FuZGJveC5zaWducm9vbTo0S0V5bVdnTERVZjFMTmNrZXhZOTZkZkt6NXZINzlkaURla2dMTVI5RldwSCIsICJ0eXBlIjogImRpc2NvdW50X2Zyb21fdm91Y2hlciJ9.oREhEn5mspszmYxJOYAyWV8WoAsC4A6ymf-TWEBhXAokFGYmgd0doIJZvbVdYKyRkuvte6dNJnbymhN5xUhdlQ~WyJFSmw3N2lEa1Mzc2tIQURPaTFSN1VBIiwgImhhc19kaXNjb3VudF9mcm9tX3ZvdWNoZXIiLCAxMF0~","eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImRjK3NkLWp3dCJ9.eyJfc2QiOiBbInlvTFZfYmt0dWZtMHBFaGFiSi1Rd1VxYUM5RmNMYkxIMDYwUkNQWjViTzAiXSwgIl9zZF9hbGciOiAic2hhLTI1NiIsICJjbmYiOiB7Imp3ayI6IHsiY3J2IjogIlAtMjU2IiwgImt0eSI6ICJFQyIsICJ4IjogInpKLTR1d0VWVlYxQW9GcW1yZVlzUlh1SjhGbzVHRVVUeTZ0aklBdjdUcFkiLCAieSI6ICJWb1h2YTNUSkdzSjluOVlXNXcwamUwenpTaGZic3dBZ3pIcjVMRkJIM2xnIn19LCAiZXhwIjogMTc5MjE2NzU5OCwgImlhdCI6IDE3NjA2MzE1OTgsICJpc3MiOiAiaHR0cHM6Ly9pc3N1ZXIxLnplbnN3YXJtLmZvcmtib21iLmV1L2NyZWRlbnRpYWxfaXNzdWVyIiwgIm5iZiI6IDE3NjA2MzE1OTgsICJzdWIiOiAiZGlkOmR5bmU6c2FuZGJveC5zaWducm9vbTo0S0V5bVdnTERVZjFMTmNrZXhZOTZkZkt6NXZINzlkaURla2dMTVI5RldwSCIsICJ0eXBlIjogImRpc2NvdW50X2Zyb21fdm91Y2hlciJ9.oREhEn5mspszmYxJOYAyWV8WoAsC4A6ymf-TWEBhXAokFGYmgd0doIJZvbVdYKyRkuvte6dNJnbymhN5xUhdlQ~"]}],"required":true},{"matching_credential_sets":[{"example_ldp_vc":[{"@context":["https://www.w3.org/2018/credentials/v1","https://www.w3.org/2018/credentials/examples/v1","https://w3id.org/security/data-integrity/v2"],"credentialSubject":{"address":{"country":"DE","locality":"Musterstadt","postal_code":"123456","street_address":"Sandanger 25"},"birthdate":"1998-01-11","family_name":"Mustermann","given_name":"Max"},"id":"https://example.com/credentials/1872","issuer":"https://example.com/credential_issuer","proof":{"created":"2025-03-19T15:30:15Z","cryptosuite":"eddsa-rdfc-2022","proofPurpose":"assertionMethod","proofValue":"not a real signature proof","type":"DataIntegrityProof","verificationMethod":"did:example:issuer#keys-1"},"type":["VerifiableCredential","IDCredential"],"validUntil":"IGNORED"}]}],"required":true},{"matching_credential_sets":[{"non_existing_credential":[{"@context":["https://www.w3.org/2018/credentials/v1","https://www.w3.org/2018/credentials/examples/v1","https://w3id.org/security/data-integrity/v2"],"credentialSubject":{"no_claim_again":"claim"},"id":"https://example.com/credentials/1872","issuer":"https://example.com/credential_issuer","proof":{"created":"2025-03-19T15:30:15Z","cryptosuite":"eddsa-rdfc-2022","proofPurpose":"assertionMethod","proofValue":"not a real signature proof","type":"DataIntegrityProof","verificationMethod":"did:example:issuer#keys-1"},"type":["VerifiableCredential","not_existing_again"],"validUntil":"IGNORED"}]}],"required":false}]}'
     assert_equal "$clean_output" "$expected"
@@ -1020,7 +1029,7 @@ EOF
     }
 }
 EOF
-    cat << EOF | zexe dc+sd-jwt_claim_sets.zen dc+sd-jwt_claim_sets.data.json
+    cat << EOF | zexe_with_fixture_time dc+sd-jwt_claim_sets.zen dc+sd-jwt_claim_sets.data.json
 Scenario 'dcql_query': cc
 Given I have a 'dcql_query'
 Given I have a 'string dictionary' named 'vps'
