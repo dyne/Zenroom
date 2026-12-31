@@ -197,6 +197,7 @@ LUA_API int             (lua_isinteger) (lua_State *L, int idx);
 LUA_API int             (lua_isuserdata) (lua_State *L, int idx);
 /* Zenroom: opt-in protection for private full-userdata metatables. */
 LUAI_FUNC int lua_issealeduserdata (lua_State *L, int idx);
+LUAI_FUNC void lua_zenheapguard (lua_State *L, int enable);
 LUAI_FUNC int lua_sealuserdata (lua_State *L, int idx);
 LUAI_FUNC int lua_getsealedfield (lua_State *L, int idx, const char *event);
 LUAI_FUNC lua_State *lua_mainthread (lua_State *L);

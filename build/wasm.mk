@@ -64,12 +64,12 @@ check-keyring-pool: ${BUILD_DEPS} zenroom.js ${keyring_layout_js} ${keyring_guar
 	"${NODE}" -e 'require(process.argv[1])({print: console.log, printErr: console.error}).catch(err => { console.error(err); process.exitCode = 1; })' "${keyring_guard_js}"
 
 ${keyring_layout_js}: test/api/keyring_layout.c src/zen_keyring_pool.c src/zen_keyring_pool.h src/zen_keyring_ingress.h src/zen_keyring_egress.h src/zenroom.h src/sfpool.h src/zen_keyring_ingress.o src/zen_keyring_egress.o src/base58.o ${milagro_core}
-	${cc} -Isrc -O2 -sENVIRONMENT=node -sSINGLE_FILE=1 \
+	${cc} -Isrc -Ilib/milagro-crypto-c/include -Ilib/milagro-crypto-c/build/include -O2 -sENVIRONMENT=node -sSINGLE_FILE=1 \
 		-sWASM_ASYNC_COMPILATION=0 -sEXIT_RUNTIME=1 $< src/zen_keyring_ingress.o src/zen_keyring_egress.o src/base58.o ${milagro_core} -o "$@"
 
 ${keyring_guard_js}: test/api/keyring_guard.c src/zen_keyring_pool.c src/zen_keyring_pool.h src/zen_keyring_egress.h src/zenroom.h src/sfpool.h ${ZEN_SOURCES} ${luasrc}/liblua.a
 	${cc} ${cflags} -c $< -o build/Zenroom-keyring-guard.o
-	${ld} ${cflags} $(filter-out src/zen_keyring_pool.o,${ZEN_SOURCES}) build/Zenroom-keyring-guard.o -o "$@" ${ldflags} ${ldadd} \
+	${ld} ${cflags} $(filter-out src/zen_keyring_pool.o src/zen_keyring_producers.o,${ZEN_SOURCES}) build/Zenroom-keyring-guard.o -o "$@" ${ldflags} ${ldadd} \
 		-sENVIRONMENT=node -sEXIT_RUNTIME=1 -sEXPORTED_FUNCTIONS='["_main","_malloc","_free"]'
 
 include build/deps.mk

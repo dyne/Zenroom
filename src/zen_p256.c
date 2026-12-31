@@ -22,6 +22,7 @@
 
 #include <zen_error.h>
 #include <zen_octet.h>
+#include <zen_keyring_guard.h>
 #include <zenroom.h>
 #include <lua_functions.h>
 
@@ -32,6 +33,28 @@
 #define SK_SIZE 32
 #define HASH_SIZE 32
 #define SIG_SIZE 64
+
+struct p256_key_operation {
+	zenroom_t *vm;
+	const uint8_t *hash;
+	octet *output;
+};
+
+static bool p256_guarded_key(void *context, const unsigned char *key, size_t length,
+			    const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct p256_key_operation *args = context;
+	struct p256_consumer_work *work = (struct p256_consumer_work *)scratch;
+	(void)second;
+	if(length != SK_SIZE || second_len) return false;
+	if(args->hash)
+		return p256_sign_workspace(args->vm, NULL, (uint8_t *)args->output->val,
+					   key, args->hash, HASH_SIZE, work) == P256_SUCCESS;
+	return p256_publickey_workspace(key, (uint8_t *)args->output->val, work) == P256_SUCCESS;
+}
+
+static const struct zen_keyring_operation p256_use = {
+	1U << ZEN_KEYRING_ES256, ZEN_KEYRING_VALUE, sizeof(struct p256_consumer_work), p256_guarded_key
+};
 
 static int allocate_raw_public_key(lua_State *L, int pk_pos, octet **res_pk, char **failed_msg) {
 	const octet* pk = o_arg(L, pk_pos);
@@ -135,13 +158,23 @@ static int p256_pubgen(lua_State *L) {
 	char *failed_msg = NULL;
 	const octet *sk = NULL;
 	octet *pk = NULL;
-	sk = o_arg(L, 1); SAFE_GOTO(sk, "Could not allocate secret key");
-	SAFE_GOTO(sk->len == SK_SIZE, "Invalid size for P256 secret key");
+	const bool guarded = zen_keyring_is_ref(L, 1);
+	if(!guarded) {
+		sk = o_arg(L, 1); SAFE_GOTO(sk, "Could not allocate secret key");
+		SAFE_GOTO(sk->len == SK_SIZE, "Invalid size for P256 secret key");
+	}
 
 	pk = o_new(L, PK_SIZE); SAFE_GOTO(pk, "Could not create public key");
 	pk->len = PK_SIZE;
 
-	SAFE_GOTO(!p256_publickey((uint8_t *)sk->val, (uint8_t *)pk->val), "Could not generate public key");
+	if(guarded) {
+		struct p256_key_operation args = { .output = pk };
+		SAFE_GOTO(zen_keyring_ref_run_public(L, 1, &p256_use, &args) == ZEN_KEYRING_OK,
+			  "Guarded P256 public key operation failed");
+	} else {
+		SAFE_GOTO(!p256_publickey((uint8_t *)sk->val, (uint8_t *)pk->val),
+			  "Could not generate public key");
+	}
 end:
 	o_free(L, sk);
 	if(failed_msg != NULL) {
@@ -217,8 +250,12 @@ static int p256_sign(lua_State *L){
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL, *k = NULL;
 	octet *sig = NULL;
-	sk = o_arg(L, 1); SAFE_GOTO(sk, "Could not allocate secret key");
-	SAFE_GOTO(sk->len == SK_SIZE, "Invalid size for P256 secret key");
+	const bool guarded = zen_keyring_is_ref(L, 1);
+	SAFE_GOTO(!guarded || lua_isnoneornil(L, 3), "Guarded P256 signing requires native randomness");
+	if(!guarded) {
+		sk = o_arg(L, 1); SAFE_GOTO(sk, "Could not allocate secret key");
+		SAFE_GOTO(sk->len == SK_SIZE, "Invalid size for P256 secret key");
+	}
 	m = o_arg(L, 2); SAFE_GOTO(m, "Could not allocate message");
 	HASH256_init(&sha256);
 	for(int i = 0; i < m->len; i++) {
@@ -233,8 +270,14 @@ static int p256_sign(lua_State *L){
 		k = o_arg(L, 3); SAFE_GOTO(k, "Could not allocate ephemeral key");
 	}
 
-	SAFE_GOTO(!p256_ecdsa_sign(Z, k, (uint8_t *)sig->val, (uint8_t *)sk->val,
-				  (uint8_t *)hash, HASH_SIZE), "Could not sign message");
+	if(guarded) {
+		struct p256_key_operation args = { Z, (const uint8_t *)hash, sig };
+		SAFE_GOTO(zen_keyring_ref_run(L, 1, &p256_use, &args) == ZEN_KEYRING_OK,
+			  "Guarded P256 signing operation failed");
+	} else {
+		SAFE_GOTO(!p256_ecdsa_sign(Z, k, (uint8_t *)sig->val, (uint8_t *)sk->val,
+					  (uint8_t *)hash, HASH_SIZE), "Could not sign message");
+	}
 end:
 	o_free(L, m);
 	o_free(L, sk);

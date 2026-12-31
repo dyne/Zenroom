@@ -110,19 +110,24 @@ ZEN:add_schema(
     }
 )
 
-local function _create_jwk(alg, sk_flag, pk)
+local function _create_jwk(alg, sk_flag, pk, statement)
     empty 'jwk'
-    ACK.jwk = deepmap(O.from_string, W3C.create_string_jwk(alg, sk_flag, pk))
-    new_codec('jwk') -- { schemazentype = 'd',
-                      -- encoding = 'string' })
+    local public_jwk = W3C.create_string_jwk(alg, false, pk)
+    local object = deepmap(O.from_string, public_jwk)
+    if sk_flag then
+        assert(statement, 'Guarded private JWK requires an executed private JWK statement')
+        ZEN.keyring_record_private_jwk(statement, object, public_jwk, WHO and uscore(WHO))
+    end
+    ACK.jwk = object
+    new_codec('jwk')
 end
 
 When("create jwk of p256 public key", function() _create_jwk('ES256') end)
 When("create jwk of es256 public key", function() _create_jwk('ES256') end)
 When("create jwk of secp256r1 public key", function() _create_jwk('ES256') end)
-When("create jwk of p256 public key with private key", function() _create_jwk('ES256', true) end)
-When("create jwk of es256 public key with private key", function() _create_jwk('ES256', true) end)
-When("create jwk of secp256r1 public key with private key", function() _create_jwk('ES256', true) end)
+When("create jwk of p256 public key with private key", function(statement) _create_jwk('ES256', true, nil, statement) end)
+When("create jwk of es256 public key with private key", function(statement) _create_jwk('ES256', true, nil, statement) end)
+When("create jwk of secp256r1 public key with private key", function(statement) _create_jwk('ES256', true, nil, statement) end)
 When("create jwk of p256 public key ''", function(pk) _create_jwk('ES256', false, pk) end)
 When("create jwk of es256 public key ''", function(pk) _create_jwk('ES256', false, pk) end)
 When("create jwk of secp256r1 public key ''", function(pk) _create_jwk('ES256', false, pk) end)
@@ -130,16 +135,16 @@ When("create jwk of secp256r1 public key ''", function(pk) _create_jwk('ES256', 
 When("create jwk of ecdh public key", function() _create_jwk('ES256K') end)
 When("create jwk of es256k public key", function() _create_jwk('ES256K') end)
 When("create jwk of secp256k1 public key", function() _create_jwk('ES256K') end)
-When("create jwk of ecdh public key with private key", function() _create_jwk('ES256K', true) end)
-When("create jwk of es256k public key with private key", function() _create_jwk('ES256K', true) end)
-When("create jwk of secp256k1 public key with private key", function() _create_jwk('ES256K', true) end)
+When("create jwk of ecdh public key with private key", function(statement) _create_jwk('ES256K', true, nil, statement) end)
+When("create jwk of es256k public key with private key", function(statement) _create_jwk('ES256K', true, nil, statement) end)
+When("create jwk of secp256k1 public key with private key", function(statement) _create_jwk('ES256K', true, nil, statement) end)
 When("create jwk of ecdh public key ''", function(pk) _create_jwk('ES256K', false, pk) end)
 When("create jwk of es256k public key ''", function(pk) _create_jwk('ES256K', false, pk) end)
 When("create jwk of secp256k1 public key ''", function(pk) _create_jwk('ES256K', false, pk) end)
 
 When("create jwk of rsa public key", function() _create_jwk('RS256') end)
-When("create jwk of rsa public key with private key", function() _create_jwk('RS256', true) end)
+When("create jwk of rsa public key with private key", function(statement) _create_jwk('RS256', true, nil, statement) end)
 When("create jwk of rsa public key ''", function(pk) _create_jwk('RS256', false, pk) end)
 When("create jwk of rs256 public key", function() _create_jwk('RS256') end)
-When("create jwk of rs256 public key with private key", function() _create_jwk('RS256', true) end)
+When("create jwk of rs256 public key with private key", function(statement) _create_jwk('RS256', true, nil, statement) end)
 When("create jwk of rs256 public key ''", function(pk) _create_jwk('RS256', false, pk) end)

@@ -105,10 +105,12 @@ curve25519_neg(bignum25519 out, const bignum25519 a) {
 /* out = a * b */
 DONNA_INLINE static void
 curve25519_mul(bignum25519 out, const bignum25519 in2, const bignum25519 in) {
+	DONNA_SCRATCH_FRAME;
 #if !defined(HAVE_NATIVE_UINT128)
 	uint128_t mul;
 #endif
-	uint128_t t[5];
+	typedef uint128_t scratch_t_array[5];
+	DONNA_SCRATCH_TEMP(scratch_t_array, t);
 	uint64_t r0,r1,r2,r3,r4,s0,s1,s2,s3,s4,c;
 
 	r0 = in[0];
@@ -124,17 +126,17 @@ curve25519_mul(bignum25519 out, const bignum25519 in2, const bignum25519 in) {
 	s4 = in2[4];
 
 #if defined(HAVE_NATIVE_UINT128)
-	t[0]  =  ((uint128_t) r0) * s0;
-	t[1]  =  ((uint128_t) r0) * s1 + ((uint128_t) r1) * s0;
-	t[2]  =  ((uint128_t) r0) * s2 + ((uint128_t) r2) * s0 + ((uint128_t) r1) * s1;
-	t[3]  =  ((uint128_t) r0) * s3 + ((uint128_t) r3) * s0 + ((uint128_t) r1) * s2 + ((uint128_t) r2) * s1;
-	t[4]  =  ((uint128_t) r0) * s4 + ((uint128_t) r4) * s0 + ((uint128_t) r3) * s1 + ((uint128_t) r1) * s3 + ((uint128_t) r2) * s2;
+	(*t)[0]  =  ((uint128_t) r0) * s0;
+	(*t)[1]  =  ((uint128_t) r0) * s1 + ((uint128_t) r1) * s0;
+	(*t)[2]  =  ((uint128_t) r0) * s2 + ((uint128_t) r2) * s0 + ((uint128_t) r1) * s1;
+	(*t)[3]  =  ((uint128_t) r0) * s3 + ((uint128_t) r3) * s0 + ((uint128_t) r1) * s2 + ((uint128_t) r2) * s1;
+	(*t)[4]  =  ((uint128_t) r0) * s4 + ((uint128_t) r4) * s0 + ((uint128_t) r3) * s1 + ((uint128_t) r1) * s3 + ((uint128_t) r2) * s2;
 #else
-	mul64x64_128(t[0], r0, s0)
-	mul64x64_128(t[1], r0, s1) mul64x64_128(mul, r1, s0) add128(t[1], mul)
-	mul64x64_128(t[2], r0, s2) mul64x64_128(mul, r2, s0) add128(t[2], mul) mul64x64_128(mul, r1, s1) add128(t[2], mul)
-	mul64x64_128(t[3], r0, s3) mul64x64_128(mul, r3, s0) add128(t[3], mul) mul64x64_128(mul, r1, s2) add128(t[3], mul) mul64x64_128(mul, r2, s1) add128(t[3], mul)
-	mul64x64_128(t[4], r0, s4) mul64x64_128(mul, r4, s0) add128(t[4], mul) mul64x64_128(mul, r3, s1) add128(t[4], mul) mul64x64_128(mul, r1, s3) add128(t[4], mul) mul64x64_128(mul, r2, s2) add128(t[4], mul)
+	mul64x64_128((*t)[0], r0, s0)
+	mul64x64_128((*t)[1], r0, s1) mul64x64_128(mul, r1, s0) add128((*t)[1], mul)
+	mul64x64_128((*t)[2], r0, s2) mul64x64_128(mul, r2, s0) add128((*t)[2], mul) mul64x64_128(mul, r1, s1) add128((*t)[2], mul)
+	mul64x64_128((*t)[3], r0, s3) mul64x64_128(mul, r3, s0) add128((*t)[3], mul) mul64x64_128(mul, r1, s2) add128((*t)[3], mul) mul64x64_128(mul, r2, s1) add128((*t)[3], mul)
+	mul64x64_128((*t)[4], r0, s4) mul64x64_128(mul, r4, s0) add128((*t)[4], mul) mul64x64_128(mul, r3, s1) add128((*t)[4], mul) mul64x64_128(mul, r1, s3) add128((*t)[4], mul) mul64x64_128(mul, r2, s2) add128((*t)[4], mul)
 #endif
 
 	r1 *= 19;
@@ -143,23 +145,23 @@ curve25519_mul(bignum25519 out, const bignum25519 in2, const bignum25519 in) {
 	r4 *= 19;
 
 #if defined(HAVE_NATIVE_UINT128)
-	t[0] += ((uint128_t) r4) * s1 + ((uint128_t) r1) * s4 + ((uint128_t) r2) * s3 + ((uint128_t) r3) * s2;
-	t[1] += ((uint128_t) r4) * s2 + ((uint128_t) r2) * s4 + ((uint128_t) r3) * s3;
-	t[2] += ((uint128_t) r4) * s3 + ((uint128_t) r3) * s4;
-	t[3] += ((uint128_t) r4) * s4;
+	(*t)[0] += ((uint128_t) r4) * s1 + ((uint128_t) r1) * s4 + ((uint128_t) r2) * s3 + ((uint128_t) r3) * s2;
+	(*t)[1] += ((uint128_t) r4) * s2 + ((uint128_t) r2) * s4 + ((uint128_t) r3) * s3;
+	(*t)[2] += ((uint128_t) r4) * s3 + ((uint128_t) r3) * s4;
+	(*t)[3] += ((uint128_t) r4) * s4;
 #else
-	mul64x64_128(mul, r4, s1) add128(t[0], mul) mul64x64_128(mul, r1, s4) add128(t[0], mul) mul64x64_128(mul, r2, s3) add128(t[0], mul) mul64x64_128(mul, r3, s2) add128(t[0], mul)
-	mul64x64_128(mul, r4, s2) add128(t[1], mul) mul64x64_128(mul, r2, s4) add128(t[1], mul) mul64x64_128(mul, r3, s3) add128(t[1], mul)
-	mul64x64_128(mul, r4, s3) add128(t[2], mul) mul64x64_128(mul, r3, s4) add128(t[2], mul)
-	mul64x64_128(mul, r4, s4) add128(t[3], mul)
+	mul64x64_128(mul, r4, s1) add128((*t)[0], mul) mul64x64_128(mul, r1, s4) add128((*t)[0], mul) mul64x64_128(mul, r2, s3) add128((*t)[0], mul) mul64x64_128(mul, r3, s2) add128((*t)[0], mul)
+	mul64x64_128(mul, r4, s2) add128((*t)[1], mul) mul64x64_128(mul, r2, s4) add128((*t)[1], mul) mul64x64_128(mul, r3, s3) add128((*t)[1], mul)
+	mul64x64_128(mul, r4, s3) add128((*t)[2], mul) mul64x64_128(mul, r3, s4) add128((*t)[2], mul)
+	mul64x64_128(mul, r4, s4) add128((*t)[3], mul)
 #endif
 
 
-	                     r0 = lo128(t[0]) & reduce_mask_51; shr128(c, t[0], 51);
-	add128_64(t[1], c)   r1 = lo128(t[1]) & reduce_mask_51; shr128(c, t[1], 51);
-	add128_64(t[2], c)   r2 = lo128(t[2]) & reduce_mask_51; shr128(c, t[2], 51);
-	add128_64(t[3], c)   r3 = lo128(t[3]) & reduce_mask_51; shr128(c, t[3], 51);
-	add128_64(t[4], c)   r4 = lo128(t[4]) & reduce_mask_51; shr128(c, t[4], 51);
+	                     r0 = lo128((*t)[0]) & reduce_mask_51; shr128(c, (*t)[0], 51);
+	add128_64((*t)[1], c)   r1 = lo128((*t)[1]) & reduce_mask_51; shr128(c, (*t)[1], 51);
+	add128_64((*t)[2], c)   r2 = lo128((*t)[2]) & reduce_mask_51; shr128(c, (*t)[2], 51);
+	add128_64((*t)[3], c)   r3 = lo128((*t)[3]) & reduce_mask_51; shr128(c, (*t)[3], 51);
+	add128_64((*t)[4], c)   r4 = lo128((*t)[4]) & reduce_mask_51; shr128(c, (*t)[4], 51);
 	r0 +=   c * 19; c = r0 >> 51; r0 = r0 & reduce_mask_51;
 	r1 +=   c;
 
@@ -178,10 +180,12 @@ curve25519_mul_noinline(bignum25519 out, const bignum25519 in2, const bignum2551
 /* out = in^(2 * count) */
 DONNA_NOINLINE static void
 curve25519_square_times(bignum25519 out, const bignum25519 in, uint64_t count) {
+	DONNA_SCRATCH_FRAME;
 #if !defined(HAVE_NATIVE_UINT128)
 	uint128_t mul;
 #endif
-	uint128_t t[5];
+	typedef uint128_t scratch_t_array[5];
+	DONNA_SCRATCH_TEMP(scratch_t_array, t);
 	uint64_t r0,r1,r2,r3,r4,c;
 	uint64_t d0,d1,d2,d4,d419;
 
@@ -199,25 +203,25 @@ curve25519_square_times(bignum25519 out, const bignum25519 in, uint64_t count) {
 		d4 = d419 * 2;
 
 #if defined(HAVE_NATIVE_UINT128)
-		t[0] = ((uint128_t) r0) * r0 + ((uint128_t) d4) * r1 + (((uint128_t) d2) * (r3     ));
-		t[1] = ((uint128_t) d0) * r1 + ((uint128_t) d4) * r2 + (((uint128_t) r3) * (r3 * 19));
-		t[2] = ((uint128_t) d0) * r2 + ((uint128_t) r1) * r1 + (((uint128_t) d4) * (r3     ));
-		t[3] = ((uint128_t) d0) * r3 + ((uint128_t) d1) * r2 + (((uint128_t) r4) * (d419   ));
-		t[4] = ((uint128_t) d0) * r4 + ((uint128_t) d1) * r3 + (((uint128_t) r2) * (r2     ));
+		(*t)[0] = ((uint128_t) r0) * r0 + ((uint128_t) d4) * r1 + (((uint128_t) d2) * (r3     ));
+		(*t)[1] = ((uint128_t) d0) * r1 + ((uint128_t) d4) * r2 + (((uint128_t) r3) * (r3 * 19));
+		(*t)[2] = ((uint128_t) d0) * r2 + ((uint128_t) r1) * r1 + (((uint128_t) d4) * (r3     ));
+		(*t)[3] = ((uint128_t) d0) * r3 + ((uint128_t) d1) * r2 + (((uint128_t) r4) * (d419   ));
+		(*t)[4] = ((uint128_t) d0) * r4 + ((uint128_t) d1) * r3 + (((uint128_t) r2) * (r2     ));
 #else
-		mul64x64_128(t[0], r0, r0) mul64x64_128(mul, d4, r1) add128(t[0], mul) mul64x64_128(mul, d2,      r3) add128(t[0], mul)
-		mul64x64_128(t[1], d0, r1) mul64x64_128(mul, d4, r2) add128(t[1], mul) mul64x64_128(mul, r3, r3 * 19) add128(t[1], mul)
-		mul64x64_128(t[2], d0, r2) mul64x64_128(mul, r1, r1) add128(t[2], mul) mul64x64_128(mul, d4,      r3) add128(t[2], mul)
-		mul64x64_128(t[3], d0, r3) mul64x64_128(mul, d1, r2) add128(t[3], mul) mul64x64_128(mul, r4,    d419) add128(t[3], mul)
-		mul64x64_128(t[4], d0, r4) mul64x64_128(mul, d1, r3) add128(t[4], mul) mul64x64_128(mul, r2,      r2) add128(t[4], mul)
+		mul64x64_128((*t)[0], r0, r0) mul64x64_128(mul, d4, r1) add128((*t)[0], mul) mul64x64_128(mul, d2,      r3) add128((*t)[0], mul)
+		mul64x64_128((*t)[1], d0, r1) mul64x64_128(mul, d4, r2) add128((*t)[1], mul) mul64x64_128(mul, r3, r3 * 19) add128((*t)[1], mul)
+		mul64x64_128((*t)[2], d0, r2) mul64x64_128(mul, r1, r1) add128((*t)[2], mul) mul64x64_128(mul, d4,      r3) add128((*t)[2], mul)
+		mul64x64_128((*t)[3], d0, r3) mul64x64_128(mul, d1, r2) add128((*t)[3], mul) mul64x64_128(mul, r4,    d419) add128((*t)[3], mul)
+		mul64x64_128((*t)[4], d0, r4) mul64x64_128(mul, d1, r3) add128((*t)[4], mul) mul64x64_128(mul, r2,      r2) add128((*t)[4], mul)
 #endif
 
-		r0 = lo128(t[0]) & reduce_mask_51;
-		r1 = lo128(t[1]) & reduce_mask_51; shl128(c, t[0], 13); r1 += c;
-		r2 = lo128(t[2]) & reduce_mask_51; shl128(c, t[1], 13); r2 += c;
-		r3 = lo128(t[3]) & reduce_mask_51; shl128(c, t[2], 13); r3 += c;
-		r4 = lo128(t[4]) & reduce_mask_51; shl128(c, t[3], 13); r4 += c; 
-		                                   shl128(c, t[4], 13); r0 += c * 19;
+		r0 = lo128((*t)[0]) & reduce_mask_51;
+		r1 = lo128((*t)[1]) & reduce_mask_51; shl128(c, (*t)[0], 13); r1 += c;
+		r2 = lo128((*t)[2]) & reduce_mask_51; shl128(c, (*t)[1], 13); r2 += c;
+		r3 = lo128((*t)[3]) & reduce_mask_51; shl128(c, (*t)[2], 13); r3 += c;
+		r4 = lo128((*t)[4]) & reduce_mask_51; shl128(c, (*t)[3], 13); r4 += c;
+		                                   shl128(c, (*t)[4], 13); r0 += c * 19;
 		               c = r0 >> 51; r0 &= reduce_mask_51;
 		r1 += c     ;  c = r1 >> 51; r1 &= reduce_mask_51;
 		r2 += c     ;  c = r2 >> 51; r2 &= reduce_mask_51;
@@ -235,10 +239,12 @@ curve25519_square_times(bignum25519 out, const bignum25519 in, uint64_t count) {
 
 DONNA_INLINE static void
 curve25519_square(bignum25519 out, const bignum25519 in) {
+	DONNA_SCRATCH_FRAME;
 #if !defined(HAVE_NATIVE_UINT128)
 	uint128_t mul;
 #endif
-	uint128_t t[5];
+	typedef uint128_t scratch_t_array[5];
+	DONNA_SCRATCH_TEMP(scratch_t_array, t);
 	uint64_t r0,r1,r2,r3,r4,c;
 	uint64_t d0,d1,d2,d4,d419;
 
@@ -255,24 +261,24 @@ curve25519_square(bignum25519 out, const bignum25519 in) {
 	d4 = d419 * 2;
 
 #if defined(HAVE_NATIVE_UINT128)
-	t[0] = ((uint128_t) r0) * r0 + ((uint128_t) d4) * r1 + (((uint128_t) d2) * (r3     ));
-	t[1] = ((uint128_t) d0) * r1 + ((uint128_t) d4) * r2 + (((uint128_t) r3) * (r3 * 19));
-	t[2] = ((uint128_t) d0) * r2 + ((uint128_t) r1) * r1 + (((uint128_t) d4) * (r3     ));
-	t[3] = ((uint128_t) d0) * r3 + ((uint128_t) d1) * r2 + (((uint128_t) r4) * (d419   ));
-	t[4] = ((uint128_t) d0) * r4 + ((uint128_t) d1) * r3 + (((uint128_t) r2) * (r2     ));
+	(*t)[0] = ((uint128_t) r0) * r0 + ((uint128_t) d4) * r1 + (((uint128_t) d2) * (r3     ));
+	(*t)[1] = ((uint128_t) d0) * r1 + ((uint128_t) d4) * r2 + (((uint128_t) r3) * (r3 * 19));
+	(*t)[2] = ((uint128_t) d0) * r2 + ((uint128_t) r1) * r1 + (((uint128_t) d4) * (r3     ));
+	(*t)[3] = ((uint128_t) d0) * r3 + ((uint128_t) d1) * r2 + (((uint128_t) r4) * (d419   ));
+	(*t)[4] = ((uint128_t) d0) * r4 + ((uint128_t) d1) * r3 + (((uint128_t) r2) * (r2     ));
 #else
-	mul64x64_128(t[0], r0, r0) mul64x64_128(mul, d4, r1) add128(t[0], mul) mul64x64_128(mul, d2,      r3) add128(t[0], mul)
-	mul64x64_128(t[1], d0, r1) mul64x64_128(mul, d4, r2) add128(t[1], mul) mul64x64_128(mul, r3, r3 * 19) add128(t[1], mul)
-	mul64x64_128(t[2], d0, r2) mul64x64_128(mul, r1, r1) add128(t[2], mul) mul64x64_128(mul, d4,      r3) add128(t[2], mul)
-	mul64x64_128(t[3], d0, r3) mul64x64_128(mul, d1, r2) add128(t[3], mul) mul64x64_128(mul, r4,    d419) add128(t[3], mul)
-	mul64x64_128(t[4], d0, r4) mul64x64_128(mul, d1, r3) add128(t[4], mul) mul64x64_128(mul, r2,      r2) add128(t[4], mul)
+	mul64x64_128((*t)[0], r0, r0) mul64x64_128(mul, d4, r1) add128((*t)[0], mul) mul64x64_128(mul, d2,      r3) add128((*t)[0], mul)
+	mul64x64_128((*t)[1], d0, r1) mul64x64_128(mul, d4, r2) add128((*t)[1], mul) mul64x64_128(mul, r3, r3 * 19) add128((*t)[1], mul)
+	mul64x64_128((*t)[2], d0, r2) mul64x64_128(mul, r1, r1) add128((*t)[2], mul) mul64x64_128(mul, d4,      r3) add128((*t)[2], mul)
+	mul64x64_128((*t)[3], d0, r3) mul64x64_128(mul, d1, r2) add128((*t)[3], mul) mul64x64_128(mul, r4,    d419) add128((*t)[3], mul)
+	mul64x64_128((*t)[4], d0, r4) mul64x64_128(mul, d1, r3) add128((*t)[4], mul) mul64x64_128(mul, r2,      r2) add128((*t)[4], mul)
 #endif
 
-	                     r0 = lo128(t[0]) & reduce_mask_51; shr128(c, t[0], 51);
-	add128_64(t[1], c)   r1 = lo128(t[1]) & reduce_mask_51; shr128(c, t[1], 51);
-	add128_64(t[2], c)   r2 = lo128(t[2]) & reduce_mask_51; shr128(c, t[2], 51);
-	add128_64(t[3], c)   r3 = lo128(t[3]) & reduce_mask_51; shr128(c, t[3], 51);
-	add128_64(t[4], c)   r4 = lo128(t[4]) & reduce_mask_51; shr128(c, t[4], 51);
+	                     r0 = lo128((*t)[0]) & reduce_mask_51; shr128(c, (*t)[0], 51);
+	add128_64((*t)[1], c)   r1 = lo128((*t)[1]) & reduce_mask_51; shr128(c, (*t)[1], 51);
+	add128_64((*t)[2], c)   r2 = lo128((*t)[2]) & reduce_mask_51; shr128(c, (*t)[2], 51);
+	add128_64((*t)[3], c)   r3 = lo128((*t)[3]) & reduce_mask_51; shr128(c, (*t)[3], 51);
+	add128_64((*t)[4], c)   r4 = lo128((*t)[4]) & reduce_mask_51; shr128(c, (*t)[4], 51);
 	r0 +=   c * 19; c = r0 >> 51; r0 = r0 & reduce_mask_51;
 	r1 +=   c;
 
@@ -323,47 +329,49 @@ curve25519_expand(bignum25519 out, const unsigned char *in) {
  */
 DONNA_INLINE static void
 curve25519_contract(unsigned char *out, const bignum25519 input) {
-	uint64_t t[5];
+	DONNA_SCRATCH_FRAME;
+	typedef uint64_t scratch_t_array[5];
+	DONNA_SCRATCH_TEMP(scratch_t_array, t);
 	uint64_t f, i;
 
-	t[0] = input[0];
-	t[1] = input[1];
-	t[2] = input[2];
-	t[3] = input[3];
-	t[4] = input[4];
+	(*t)[0] = input[0];
+	(*t)[1] = input[1];
+	(*t)[2] = input[2];
+	(*t)[3] = input[3];
+	(*t)[4] = input[4];
 
 	#define curve25519_contract_carry() \
-		t[1] += t[0] >> 51; t[0] &= reduce_mask_51; \
-		t[2] += t[1] >> 51; t[1] &= reduce_mask_51; \
-		t[3] += t[2] >> 51; t[2] &= reduce_mask_51; \
-		t[4] += t[3] >> 51; t[3] &= reduce_mask_51;
+		(*t)[1] += (*t)[0] >> 51; (*t)[0] &= reduce_mask_51; \
+		(*t)[2] += (*t)[1] >> 51; (*t)[1] &= reduce_mask_51; \
+		(*t)[3] += (*t)[2] >> 51; (*t)[2] &= reduce_mask_51; \
+		(*t)[4] += (*t)[3] >> 51; (*t)[3] &= reduce_mask_51;
 
 	#define curve25519_contract_carry_full() curve25519_contract_carry() \
-		t[0] += 19 * (t[4] >> 51); t[4] &= reduce_mask_51;
+		(*t)[0] += 19 * ((*t)[4] >> 51); (*t)[4] &= reduce_mask_51;
 
 	#define curve25519_contract_carry_final() curve25519_contract_carry() \
-		t[4] &= reduce_mask_51;
+		(*t)[4] &= reduce_mask_51;
 
 	curve25519_contract_carry_full()
 	curve25519_contract_carry_full()
 
 	/* now t is between 0 and 2^255-1, properly carried. */
 	/* case 1: between 0 and 2^255-20. case 2: between 2^255-19 and 2^255-1. */
-	t[0] += 19;
+	(*t)[0] += 19;
 	curve25519_contract_carry_full()
 
 	/* now between 19 and 2^255-1 in both cases, and offset by 19. */
-	t[0] += (reduce_mask_51 + 1) - 19;
-	t[1] += (reduce_mask_51 + 1) - 1;
-	t[2] += (reduce_mask_51 + 1) - 1;
-	t[3] += (reduce_mask_51 + 1) - 1;
-	t[4] += (reduce_mask_51 + 1) - 1;
+	(*t)[0] += (reduce_mask_51 + 1) - 19;
+	(*t)[1] += (reduce_mask_51 + 1) - 1;
+	(*t)[2] += (reduce_mask_51 + 1) - 1;
+	(*t)[3] += (reduce_mask_51 + 1) - 1;
+	(*t)[4] += (reduce_mask_51 + 1) - 1;
 
 	/* now between 2^255 and 2^256-20, and offset by 2^255. */
 	curve25519_contract_carry_final()
 
 	#define write51full(n,shift) \
-		f = ((t[n] >> shift) | (t[n+1] << (51 - shift))); \
+		f = (((*t)[n] >> shift) | ((*t)[n+1] << (51 - shift))); \
 		for (i = 0; i < 8; i++, f >>= 8) *out++ = (unsigned char)f;
 	#define write51(n) write51full(n,13*n)
 	write51(0)

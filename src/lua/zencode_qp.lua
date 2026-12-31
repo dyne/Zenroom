@@ -187,8 +187,7 @@ ZEN:add_schema(
 
 -- generate the private key
 When("create dilithium key",function()
-	initkeyring'dilithium'
-	ACK.keyring.dilithium = QP.sigkeygen().private
+	createkey'dilithium'
 end)
 
 -- generate the public key
@@ -200,7 +199,7 @@ When("create dilithium public key",function()
 end)
 
 When("create dilithium public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('dilithium', sec)
 	empty'dilithium public key'
 	ACK.dilithium_public_key = QP.sigpubgen(sk)
 	new_codec('dilithium public key')
@@ -229,8 +228,7 @@ end)
 
 -- generate the private key
 When("create kyber key",function()
-	initkeyring'kyber'
-	ACK.keyring.kyber = QP.kemkeygen().private
+	createkey'kyber'
 end)
 
 -- generate public key
@@ -242,7 +240,7 @@ When("create kyber public key",function()
 end)
 
 When("create kyber public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('kyber', sec)
 	empty'kyber public key'
 	ACK.kyber_public_key = QP.kempubgen(sk)
 	new_codec('kyber public key')
@@ -263,16 +261,14 @@ When("create kyber secret from ''",function(secret)
 	local sk = havekey'kyber'
 	local sec = have(secret)
 	empty 'kyber secret'
-	ACK.kyber_secret = QP.dec(sk, sec)
-	new_codec('kyber secret')
+	ZEN.keyring_kem_bind(QP.dec(sk, sec), 'kyber_secret', WHO and uscore(WHO))
 end)
 
 --# ML-KEM-512 #--
 
 -- generate the private key
 When("create mlkem512 key",function()
-	initkeyring'mlkem512'
-	ACK.keyring.mlkem512 = QP.mlkem_keygen().private
+	createkey'mlkem512'
 end)
 
 -- generate public key
@@ -284,7 +280,7 @@ When("create mlkem512 public key",function()
 end)
 
 When("create mlkem512 public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('mlkem512', sec)
 	empty'mlkem512 public key'
 	ACK.mlkem512_public_key = QP.mlkem_pubgen(sk)
 	new_codec('mlkem512 public key')
@@ -305,16 +301,14 @@ When("create mlkem512 secret from ''",function(secret)
 	local sk = havekey'mlkem512'
 	local sec = have(secret)
 	empty 'mlkem512 secret'
-	ACK.mlkem512_secret = QP.mlkem_dec(sk, sec)
-	new_codec('mlkem512 secret')
+	ZEN.keyring_kem_bind(QP.mlkem_dec(sk, sec), 'mlkem512_secret', WHO and uscore(WHO))
 end)
 
 --# NTRUP #--
 
 -- generate the private key
 When("create ntrup key",function()
-	initkeyring'ntrup'
-	ACK.keyring.ntrup = QP.ntrup_keygen().private
+	createkey'ntrup'
 end)
 
 -- generate the public key
@@ -326,7 +320,7 @@ When("create ntrup public key",function()
 end)
 
 When("create ntrup public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('ntrup', sec)
 	empty'ntrup public key'
 	ACK.ntrup_public_key = QP.ntrup_pubgen(sk)
 	new_codec('ntrup public key')
@@ -347,16 +341,14 @@ When("create ntrup secret from ''",function(ciphertext)
 	local sk = havekey'ntrup'
 	local ct = have(ciphertext)
 	empty'ntrup secret'
-	ACK.ntrup_secret = QP.ntrup_dec(sk, ct)
-	new_codec('ntrup secret')
+	ZEN.keyring_kem_bind(QP.ntrup_dec(sk, ct), 'ntrup_secret', WHO and uscore(WHO))
 end)
 
 --# ML DSA 44 #--
 
 -- generate the private key
 When("create mldsa44 key",function()
-	initkeyring'mldsa44'
-	ACK.keyring.mldsa44 = QP.mldsa44_keypair().private
+	createkey'mldsa44'
 end)
 
 -- generate the public key
@@ -368,7 +360,7 @@ When("create mldsa44 public key",function()
 end)
 
 When("create mldsa44 public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('mldsa44', sec)
 	empty'mldsa44 public key'
 	ACK.mldsa44_public_key = QP.mldsa44_pubgen(sk)
 	new_codec('mldsa44 public key')

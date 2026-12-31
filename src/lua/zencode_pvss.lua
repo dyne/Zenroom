@@ -127,8 +127,7 @@ ZEN:add_schema(
 
 -- Participant generates the private key
 When("create pvss key",function()
-    initkeyring'pvss'
-    ACK.keyring.pvss = PVSS.keygen()
+    createkey'pvss'
 end)
 
 -- Participant generates the public key

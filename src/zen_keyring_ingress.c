@@ -178,7 +178,6 @@ static bool primitive(const char **at, const char *end) {
 	return true;
 }
 
-#ifndef ARCH_CORTEX
 static const struct {
 	const char *name;
 	enum zen_keyring_wire_encoding encoding;
@@ -215,6 +214,7 @@ enum zen_keyring_wire_encoding zen_keyring_wire_encoding(enum zen_keyring_type t
 	return key_types[type].encoding;
 }
 
+#ifndef ARCH_CORTEX
 static int b64_digit(int c) {
 	if(c >= 'A' && c <= 'Z') return c - 'A';
 	if(c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -320,6 +320,142 @@ static size_t base58(struct zen_keyring_wire wire, unsigned char *out) {
 	return len;
 }
 
+static size_t source_string(struct zen_keyring_wire wire, unsigned char *out) {
+	struct label label = { .at = wire.begin, .end = wire.end, .keep_spaces = true };
+	size_t n = 0;
+	for(int ch = label_byte(&label); ch >= 0; ch = label_byte(&label)) {
+		if(out) {
+			if(n == wire.capacity) return 0;
+			out[n] = (unsigned char)ch;
+		}
+		n++;
+	}
+	return n;
+}
+
+static size_t source_integer(struct zen_keyring_wire wire, unsigned char *out) {
+	const char *at = wire.begin;
+	size_t used = 1, digits = 0;
+	while(at != wire.end) {
+		int d = json_char(&at, wire.end) - '0';
+		if(d < 0 || d > 9 || ++digits > (2 * MODBYTES * 8 + 2) / 3) return 0;
+		if(!out) continue;
+		unsigned int carry = (unsigned int)d;
+		for(size_t i = 0; i < used; i++) {
+			carry += 10U * out[i];
+			out[i] = (unsigned char)carry;
+			carry >>= 8;
+		}
+		if(carry) {
+			if(used == wire.capacity) return 0;
+			out[used++] = (unsigned char)carry;
+		}
+	}
+	if(!digits) return 0;
+	if(!out) return 2 * MODBYTES;
+	for(size_t i = 0; i < used / 2; i++) {
+		unsigned char b = out[i];
+		out[i] = out[used - 1 - i];
+		out[used - 1 - i] = b;
+	}
+	return used;
+}
+
+
+static int source_digit(enum zen_keyring_source_encoding encoding, int c) {
+	switch(encoding) {
+	case ZEN_SOURCE_URL64:
+		if(c == '-') return 62;
+		if(c == '_') return 63;
+		return c == '+' ? -1 : b64_digit(c);
+	case ZEN_SOURCE_BINARY:
+		return c == '0' || c == '1' ? c - '0' : -1;
+	case ZEN_SOURCE_BASE32:
+		if(c >= 'a' && c <= 'z') c -= 'a' - 'A';
+		if(c >= 'A' && c <= 'Z') return c - 'A';
+		return c >= '2' && c <= '7' ? c - '2' + 26 : -1;
+	default: {
+		static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+		if(c >= 'a' && c <= 'z') c -= 'a' - 'A';
+		if(c == 'I' || c == 'L') return 1;
+		if(c == 'O') return 0;
+		if(c == '/') return 33;
+		if(c == '=') return 34;
+		if(c == '_') return 36;
+		const char *symbol = c > 0 && c <= 127 ? strchr(alphabet, c) : NULL;
+		return symbol ? (int)(symbol - alphabet) : -1;
+	}
+	}
+}
+
+/* These session encodings use the same alphabet, separators and trailing
+ * symbol handling as the ordinary input decoders. Bytes go directly to the
+ * supplied destination, and the sizing pass retains only scalar state. */
+static size_t source_bit_encoding(enum zen_keyring_source_encoding encoding,
+				  struct zen_keyring_wire wire, unsigned char *out) {
+	const bool crockford = encoding == ZEN_SOURCE_BASE32_CROCKFORD ||
+			       encoding == ZEN_SOURCE_BASE32_CROCKFORD_CS;
+	const bool checksum = encoding == ZEN_SOURCE_BASE32_CROCKFORD_CS;
+	const unsigned int width = encoding == ZEN_SOURCE_BINARY ? 1 :
+				   encoding == ZEN_SOURCE_URL64 ? 6 : 5;
+	const char *at = wire.begin;
+	unsigned int bits = 0, value = 0;
+	size_t written = 0;
+	bool pad = false;
+	int previous = -1;
+	while(at != wire.end) {
+		const int c = json_char(&at, wire.end);
+		if(encoding == ZEN_SOURCE_BINARY && (c == ' ' || (c >= '\t' && c <= '\r'))) continue;
+		if(crockford && c == '-') continue;
+		if(encoding == ZEN_SOURCE_BASE32 && c == '=') {
+			pad = true;
+			continue;
+		}
+		if(pad) return 0;
+		int symbol = c;
+		if(checksum) {
+			symbol = previous;
+			previous = c;
+			if(symbol == -1) continue;
+		}
+		const int digit = source_digit(encoding, symbol);
+		if(digit < 0) return 0;
+		value = (value << width) | (unsigned int)digit;
+		bits += width;
+		if(bits >= 8) {
+			bits -= 8;
+			if(out) {
+				if(written >= wire.capacity) return 0;
+				out[written] = (unsigned char)(value >> bits);
+			}
+			++written;
+		}
+	}
+	if(checksum) {
+		static const char terminators[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ*~$=U";
+		if(previous >= 'a' && previous <= 'z') previous -= 'a' - 'A';
+		if(previous <= 0 || previous > 127 || !strchr(terminators, previous)) return 0;
+	}
+	return written;
+}
+
+size_t zen_keyring_decode_source(
+	enum zen_keyring_source_encoding encoding, struct zen_keyring_wire wire, unsigned char *out) {
+	switch(encoding) {
+	case ZEN_SOURCE_STRING: return source_string(wire, out);
+	case ZEN_SOURCE_BASE64: return base64(wire, out);
+	case ZEN_SOURCE_BASE58: return base58(wire, out);
+	case ZEN_SOURCE_HEX: return hex(wire, out);
+	case ZEN_SOURCE_INTEGER: return source_integer(wire, out);
+	case ZEN_SOURCE_URL64:
+	case ZEN_SOURCE_BINARY:
+	case ZEN_SOURCE_BASE32:
+	case ZEN_SOURCE_BASE32_CROCKFORD:
+	case ZEN_SOURCE_BASE32_CROCKFORD_CS: return source_bit_encoding(encoding, wire, out);
+	default: return 0;
+	}
+}
+
 struct wif_hash {
 	hash256 state;
 	char digest[32];
@@ -334,6 +470,17 @@ static bool wif_checksum(unsigned char *bytes, struct wif_hash *work) {
 	for(size_t i = 0; i < 32; i++) HASH256_process(&work->state, (unsigned char)work->digest[i]);
 	HASH256_hash(&work->state, work->digest);
 	return memcmp(bytes + 34, work->digest, 4) == 0;
+}
+
+size_t zen_keyring_wallet_workspace(void) {
+	return sizeof(struct wif_hash);
+}
+
+bool zen_keyring_import_wallet(unsigned char *bytes, size_t length, void *scratch) {
+	if(length == 32) return true;
+	if(length != 38 || !wif_checksum(bytes, scratch)) return false;
+	memmove(bytes, bytes + 1, 32);
+	return true;
 }
 
 bool zen_keyring_decode_slot(struct zen_keyring_wire_slot *slot, unsigned char *first,
@@ -425,6 +572,14 @@ static enum zen_keyring_result import_ring(zenroom_t *Z, const struct zen_keyrin
 	return consume(at, end, '}') ? ZEN_KEYRING_OK : ZEN_KEYRING_INVALID;
 }
 #else
+size_t zen_keyring_decode_source(
+	enum zen_keyring_source_encoding encoding, struct zen_keyring_wire wire, unsigned char *out) {
+	(void)encoding;
+	(void)wire;
+	(void)out;
+	return 0;
+}
+
 static enum zen_keyring_result import_ring(zenroom_t *Z, const struct zen_keyring_identity *id,
 					    const char **at, const char *end, unsigned int binding,
 					    bool validate_only) {
@@ -492,6 +647,7 @@ struct ingress_parser {
 	struct selector_label owners[ROUTE_LIMIT];
 	size_t origin;
 	bool checking_selectors;
+	bool ordinary_syntax;
 	struct text root_scope;
 	struct zen_keyring_binding *bindings;
 	struct root_names root;
@@ -500,6 +656,7 @@ struct ingress_parser {
 	const char *end;
 	char *write;
 	unsigned int present;
+	unsigned int active;
 	unsigned int imported;
 	size_t root_array_size;
 	bool redacted;
@@ -568,9 +725,11 @@ static enum zen_keyring_result add_binding(struct ingress_parser *parser, unsign
 	size_t owner_max = scoped ? (size_t)(owner.end - owner.begin) : 0;
 	struct zen_keyring_binding *binding = malloc(sizeof(*binding) + name_max + owner_max + 2);
 	if(!binding) return ZEN_KEYRING_FULL;
-	binding->scoped = scoped;
-	binding->grouped = parser->routes[route].grouped;
-	binding->route = route;
+	*binding = (struct zen_keyring_binding){
+		.scoped = scoped, .grouped = parser->routes[route].grouped, .route = route,
+		.source = parser->routes[route].source, .source_array = parser->routes[route].source_array,
+		.source_actor = parser->routes[route].source_actor, .fsp_session = parser->routes[route].fsp_session
+	};
 	if(index_name) {
 		memcpy(binding->labels, index_name, name_max + 1);
 		binding->name_bytes = name_max + 1;
@@ -600,15 +759,90 @@ static bool selector_in(const struct ingress_parser *parser, const struct select
 	       selector->text.begin >= begin && selector->text.begin < parser->at;
 }
 
+static bool walk_protected(struct ingress_parser *parser, size_t depth, unsigned int candidates) {
+	const bool ordinary = parser->ordinary_syntax;
+	parser->ordinary_syntax = false;
+	const bool accepted = walk_value(parser, depth, candidates, false);
+	parser->ordinary_syntax = ordinary;
+	return accepted;
+}
+
 static bool walk_hidden(struct ingress_parser *parser, size_t depth) {
 	const char *begin = parser->at;
-	if(!walk_value(parser, depth, 0, false)) return false;
+	if(!walk_protected(parser, depth, 0)) return false;
 	if(parser->checking_selectors) {
 		for(size_t i = 0; i < parser->count; i++)
 			if(selector_in(parser, &parser->names[i], begin) ||
 			   selector_in(parser, &parser->owners[i], begin)) return false;
 	}
 	return true;
+}
+
+static bool source_wire(const char **at, const char *end, enum zen_keyring_source_encoding encoding,
+			struct zen_keyring_wire *wire) {
+	struct text content;
+	whitespace(at, end);
+	if(*at != end && **at == '"') {
+		if(!json_string(at, end, &content)) return false;
+	} else {
+		if(encoding != ZEN_SOURCE_INTEGER) return false;
+		content.begin = *at;
+		if(!number(at, end)) return false;
+		content.end = *at;
+	}
+	*wire = (struct zen_keyring_wire){ .begin = content.begin, .end = content.end };
+	wire->capacity = zen_keyring_decode_source(encoding, *wire, NULL);
+	return wire->capacity != 0;
+}
+
+static bool walk_source(struct ingress_parser *parser, unsigned int route,
+			struct zen_keyring_binding *binding) {
+	const struct zen_keyring_route *selected = &parser->routes[route];
+	const char *start = parser->at;
+	struct zen_keyring_wire wire;
+	size_t count = 0;
+	if(selected->source_array) {
+		if(!consume(&parser->at, parser->end, '[')) return false;
+		if(!consume(&parser->at, parser->end, ']')) {
+			do {
+				if(++count > JSON_MEMBERS ||
+				   !source_wire(&parser->at, parser->end, selected->source, &wire))
+					return false;
+			} while(consume(&parser->at, parser->end, ','));
+			if(!consume(&parser->at, parser->end, ']')) return false;
+		}
+	} else if(!source_wire(&parser->at, parser->end, selected->source, &wire)) return false;
+	if(selected->fsp_session) {
+		if(selected->source == ZEN_SOURCE_BASE58) {
+			if(wire.capacity < ZEN_FSP_SESSION_BYTES || wire.capacity > ZEN_FSP_SESSION_BYTES + 2U ||
+			   !zen_keyring_check_session_width(parser->vm, &parser->identity, wire)) return false;
+		} else if(wire.capacity != ZEN_FSP_SESSION_BYTES) return false;
+	}
+	if(binding) {
+		binding->source_begin = start;
+		binding->source_end = parser->at;
+		binding->source_count = count;
+	}
+	return true;
+}
+
+enum zen_keyring_result zen_keyring_source_wire(
+	const struct zen_keyring_binding *binding, size_t index, struct zen_keyring_wire *wire) {
+	if(!binding || !binding->source || !wire) return ZEN_KEYRING_MISSING;
+	if(binding->source_array ? (!index || index > binding->source_count) : index != 0)
+		return ZEN_KEYRING_MISSING;
+	const char *at = binding->source_begin;
+	const char *end = binding->source_end;
+	if(binding->source_array) {
+		if(!consume(&at, end, '[')) return ZEN_KEYRING_INVALID;
+		for(size_t i = 1; i < index; i++) {
+			/* The scanner validated every item before retaining this view. */
+			struct zen_keyring_wire ignored;
+			if(!source_wire(&at, end, binding->source, &ignored) || !consume(&at, end, ','))
+				return ZEN_KEYRING_INVALID;
+		}
+	}
+	return source_wire(&at, end, binding->source, wire) ? ZEN_KEYRING_OK : ZEN_KEYRING_INVALID;
 }
 
 static bool walk_ring(struct ingress_parser *parser, unsigned int candidates, unsigned int complete,
@@ -620,6 +854,7 @@ static bool walk_ring(struct ingress_parser *parser, unsigned int candidates, un
 	if(parser->checking_selectors) return walk_hidden(parser, depth);
 	unsigned int importing = 0;
 	unsigned int route = 0;
+	while(!(complete & (1U << route))) route++;
 	for(unsigned int i = 0; i < parser->count; i++) {
 		if(!(complete & (1U << i)) || parser->routes[i].validate_only) continue;
 		if(importing) {
@@ -635,13 +870,25 @@ static bool walk_ring(struct ingress_parser *parser, unsigned int candidates, un
 		parser->error = add_binding(parser, route, name, declared_index);
 		if(parser->error != ZEN_KEYRING_OK) return false;
 	}
-	parser->error = import_ring(parser->vm, &parser->identity, &parser->at,
-				    parser->end, route, !importing);
+	if(parser->routes[route].source) {
+		if(!walk_source(parser, route, importing ? parser->bindings : NULL))
+			parser->error = ZEN_KEYRING_INVALID;
+	} else {
+		parser->error = import_ring(parser->vm, &parser->identity, &parser->at,
+					    parser->end, route, !importing);
+	}
 	if(parser->error != ZEN_KEYRING_OK) return false;
 	parser->present |= complete;
 	parser->imported |= importing;
 	parser->redacted = true;
 	return true;
+}
+
+/* Normalize optional final delimiters in ordinary input only. */
+static bool next_member(struct ingress_parser *parser, char close, bool ordinary) {
+	if(!consume(&parser->at, parser->end, ',')) return false;
+	const char *next = parser->at;
+	return !ordinary || !consume(&next, parser->end, close);
 }
 
 static bool walk_object(struct ingress_parser *parser, size_t depth, unsigned int candidates, bool render) {
@@ -667,7 +914,11 @@ static bool walk_object(struct ingress_parser *parser, size_t depth, unsigned in
 				continue;
 			}
 			if(label_is(key, "keyring")) {
-				if(routes || !walk_hidden(parser, depth + 1)) return false;
+				if(routes && !parser->checking_selectors) {
+					for(size_t i = 0; i < parser->count; i++)
+						if((routes & (1U << i)) && !parser->routes[i].source) return false;
+					if(!walk_protected(parser, depth + 1, routes)) return false;
+				} else if(!walk_hidden(parser, depth + 1)) return false;
 				parser->redacted = true;
 				continue;
 			}
@@ -678,7 +929,7 @@ static bool walk_object(struct ingress_parser *parser, size_t depth, unsigned in
 				*parser->write++ = ':';
 			}
 			if(!walk_value(parser, depth + 1, routes, render)) return false;
-		} while(consume(&parser->at, parser->end, ','));
+		} while(next_member(parser, '}', parser->ordinary_syntax));
 		if(!consume(&parser->at, parser->end, '}')) return false;
 	}
 	if(render) *parser->write++ = '}';
@@ -718,7 +969,7 @@ static bool walk_array(struct ingress_parser *parser, size_t depth, unsigned int
 					copy_public(parser, null_value, null_value + sizeof(null_value) - 1);
 				}
 			} else if(!walk_value(parser, depth + 1, routes, render)) return false;
-		} while(consume(&parser->at, parser->end, ','));
+		} while(next_member(parser, ']', parser->ordinary_syntax && !candidates));
 		if(!consume(&parser->at, parser->end, ']')) return false;
 	}
 	if(depth == 0 && index && !parser->checking_selectors) {
@@ -765,7 +1016,7 @@ static bool find_label(struct ingress_parser *scan, const char *scope, const cha
 			whitespace(&scan->at, scan->end);
 			if(result->begin || !json_label(&scan->at, scan->end, result)) return false;
 		} else if(!walk_value(scan, 1, 0, false)) return false;
-	} while(consume(&scan->at, scan->end, ','));
+	} while(next_member(scan, '}', scan->ordinary_syntax));
 	return consume(&scan->at, scan->end, '}');
 }
 
@@ -775,7 +1026,7 @@ static bool resolve_label(const char *const input[ZEN_INPUT_COUNT], const char *
 		if(!input[i]) continue;
 		size_t bytes = strnlen(input[i], limit + 1);
 		if(bytes > limit) return false;
-		struct ingress_parser scan = { .at = input[i], .end = input[i] + bytes };
+		struct ingress_parser scan = { .at = input[i], .end = input[i] + bytes, .ordinary_syntax = true };
 		whitespace(&scan.at, scan.end);
 		while(scan.at != scan.end) {
 			if(*scan.at == '{') {
@@ -921,9 +1172,59 @@ enum zen_keyring_result zen_keyring_public_json(const char *public_json, size_t 
 		free(scan.label);
 		if(result != ZEN_KEYRING_OK) return result;
 	}
-	if(sorted && actor && !out->mine_nested) out->mine_first_on_tie = strcoll(actor, "keyring") < 0;
 	whitespace(&scan.json.at, scan.json.end);
 	return scan.json.at == scan.json.end ? ZEN_KEYRING_OK : ZEN_KEYRING_INVALID;
+}
+
+static enum zen_keyring_result public_member_object(
+	struct public_scanner *scan, const char *parent, const char *name,
+	struct zen_keyring_public_insertion *out) {
+	struct ingress_parser *json = &scan->json;
+	if(!consume(&json->at, json->end, '{')) return ZEN_KEYRING_INVALID;
+	whitespace(&json->at, json->end);
+	bool members = json->at != json->end && *json->at != '}';
+	bool found_parent = false;
+	if(members) {
+		do {
+			whitespace(&json->at, json->end);
+			const char *at = json->at;
+			struct text key;
+			if(!json_string(&json->at, json->end, &key) || !consume(&json->at, json->end, ':'))
+				return ZEN_KEYRING_INVALID;
+			if(!decode_public_label(scan, key)) return ZEN_KEYRING_FULL;
+			if(parent && same_public_label(scan, parent)) {
+				if(found_parent) return ZEN_KEYRING_DUPLICATE;
+				enum zen_keyring_result result = public_member_object(scan, NULL, name, out);
+				if(result != ZEN_KEYRING_OK) return result;
+				found_parent = true;
+				continue;
+			}
+			if(!parent) {
+				if(same_public_label(scan, name)) return ZEN_KEYRING_DUPLICATE;
+				insert_before(scan, out, name, at);
+			}
+			if(!walk_value(json, 1, 0, false)) return ZEN_KEYRING_INVALID;
+		} while(consume(&json->at, json->end, ','));
+	}
+	if(!consume(&json->at, json->end, '}')) return ZEN_KEYRING_INVALID;
+	if(parent) return found_parent ? ZEN_KEYRING_OK : ZEN_KEYRING_MISSING;
+	insert_at_end(out, json->at - 1, members);
+	return ZEN_KEYRING_OK;
+}
+
+enum zen_keyring_result zen_keyring_public_member(
+	const char *json, size_t length, const char *parent, const char *name, bool sorted,
+	struct zen_keyring_public_insertion *out) {
+	struct public_scanner scan = { .json = { .at = json, .end = json + length }, .sorted = sorted };
+	*out = (struct zen_keyring_public_insertion){0};
+	if(consume(&scan.json.at, scan.json.end, '[')) {
+		if(parent || !consume(&scan.json.at, scan.json.end, ']')) return ZEN_KEYRING_INVALID;
+		insert_at_end(out, json, false);
+		return ZEN_KEYRING_OK;
+	}
+	enum zen_keyring_result result = public_member_object(&scan, parent, name, out);
+	free(scan.label);
+	return result;
 }
 
 static bool scan_input(struct ingress_parser *parser, const char *input, char **ordinary) {
@@ -940,7 +1241,7 @@ static bool scan_input(struct ingress_parser *parser, const char *input, char **
 	}
 	parser->at = input;
 	parser->end = input + bytes;
-	unsigned int candidates = parser->count == ROUTE_LIMIT ? UINT_MAX : (1U << parser->count) - 1;
+	unsigned int candidates = parser->active;
 	whitespace(&parser->at, parser->end);
 	if(parser->at == parser->end) return false;
 	do {
@@ -965,18 +1266,32 @@ enum zen_keyring_result zen_keyring_ingest(zenroom_t *Z, const char *const input
 	for(size_t i = 0; i < count; i++) {
 		if(!routes[i].depth || routes[i].depth > JSON_DEPTH || !routes[i].path)
 			return ZEN_KEYRING_INVALID;
+		if(routes[i].source > ZEN_SOURCE_BASE32_CROCKFORD_CS ||
+		   (!routes[i].source && (routes[i].source_array || routes[i].source_actor || routes[i].fsp_session)) ||
+		   (routes[i].fsp_session && routes[i].source_array) ||
+		   (routes[i].fsp_dynamic && (!routes[i].fsp_session || !routes[i].name_from)))
+			return ZEN_KEYRING_INVALID;
 		for(size_t j = 0; j < routes[i].depth; j++)
 			if(!routes[i].path[j].name) return ZEN_KEYRING_INVALID;
 		if((routes[i].owner_from || routes[i].pickin) && routes[i].depth != 2)
 			return ZEN_KEYRING_INVALID;
 	}
-	struct ingress_parser parser = { .vm = Z, .routes = routes, .count = count };
+	struct ingress_parser parser = {
+		.vm = Z, .routes = routes, .count = count, .ordinary_syntax = true,
+		.active = count == ROUTE_LIMIT ? UINT_MAX : (1U << count) - 1
+	};
 	if(!zen_keyring_import_ready(Z, &parser.identity)) return ZEN_KEYRING_UNAVAILABLE;
 	bool dynamic = false;
 	for(size_t i = 0; i < count; i++) {
 		dynamic |= routes[i].name_from || routes[i].owner_from;
-		if(routes[i].name_from && !resolve_label(input, NULL, routes[i].name_from, JSON_BYTES, &parser.names[i]))
-			return ZEN_KEYRING_INVALID;
+		if(routes[i].name_from) {
+			bool resolved = resolve_label(input, NULL, routes[i].name_from, JSON_BYTES, &parser.names[i]);
+			if(routes[i].fsp_dynamic && (!resolved || !label_is(parser.names[i].text, "fsp_session"))) {
+				parser.active &= ~(1U << i);
+				continue;
+			}
+			if(!resolved) return ZEN_KEYRING_INVALID;
+		}
 		if(routes[i].owner_from &&
 		   !resolve_label(input, routes[i].owner_scope, routes[i].owner_from, JSON_BYTES, &parser.owners[i]))
 			return ZEN_KEYRING_INVALID;
@@ -1005,6 +1320,7 @@ enum zen_keyring_result zen_keyring_ingest(zenroom_t *Z, const char *const input
 		parser.error = zen_keyring_import_commit(Z, &parser.identity, parser.imported, parser.bindings);
 	if(parser.error == ZEN_KEYRING_OK) {
 		out->present = parser.present;
+		out->active = parser.active;
 		out->redacted = parser.redacted;
 	} else {
 		zen_keyring_store_revoke(Z);

@@ -26,6 +26,7 @@
 #include <math.h>
 #include <limits.h>
 #include <inttypes.h>
+#include <string.h>
 
 #include "lua.h"
 
@@ -97,6 +98,8 @@ static const Node dummynode_ = {
 };
 
 
+/* A distinct empty slot sends indexed access through the guarded slow path. */
+LUAI_DDEF const TValue luaH_zenheapslot = {ABSTKEYCONSTANT};
 static const TValue absentkey = {ABSTKEYCONSTANT};
 
 /*
@@ -628,10 +631,137 @@ Table *luaH_new (lua_State *L) {
   t->flags = cast_byte(maskflags);  /* table has no metamethod fields */
   t->array = NULL;
   t->alimit = 0;
+  t->zenheap = 0;
+  t->zenvisit = 0;
   setnodevector(L, t, 0);
   return t;
 }
 
+
+/* Only the HEAP roots and their reachable tables are marked. The marks
+** belong to one run, so ordinary Lua sees its usual table behavior. */
+enum { ZENHEAP_MAX_DEPTH = 256 };
+static const char *const zenheaproots[] = {"IN", "ACK", "OUT", "CACHE"};
+
+static int zenheapname (const TValue *value, const char *name) {
+  return value && ttisstring(value) && tsslen(tsvalue(value)) == strlen(name) &&
+         memcmp(getstr(tsvalue(value)), name, tsslen(tsvalue(value))) == 0;
+}
+
+static void zenheapkey (lua_State *L, const TValue *key) {
+  if (zenheapname(key, "keyring"))
+    luaG_runerror(L, "Reserved keyring field in HEAP");
+  if (key && sealeduserdata(key))
+    luaG_runerror(L, "Guarded reference in HEAP");
+}
+
+/* Validate first and mark second, so no assignment leaves behind a
+** partially trusted graph. Both passes visit shared and cyclic tables once. */
+static void zenheapwalktable (lua_State *L, Table *t, unsigned int depth,
+                              int mark);
+
+static void zenheapwalkvalue (lua_State *L, const TValue *value,
+                              unsigned int depth, int mark) {
+  if (sealeduserdata(value))
+    luaG_runerror(L, "Guarded reference in HEAP");
+  if (ttistable(value)) zenheapwalktable(L, hvalue(value), depth, mark);
+}
+
+static void zenheapwalktable (lua_State *L, Table *t, unsigned int depth,
+                              int mark) {
+  unsigned int i, array, nodes;
+  if (t == G(L)->zenheapglobals)
+    luaG_runerror(L, "Runtime global table cannot be inserted into HEAP");
+  if (zenheapmarked(L, t)) return;
+  if (!mark && t->zenvisit == G(L)->zenvisitgen) return;
+  if (depth == ZENHEAP_MAX_DEPTH)
+    luaG_runerror(L, "Guarded HEAP check exceeded its traversal bounds");
+  if (mark) t->zenheap = G(L)->zenheapgen;
+  else t->zenvisit = G(L)->zenvisitgen;
+  array = luaH_realasize(t);
+  nodes = allocsizenode(t);
+  for (i = 0; i < array; i++)
+    zenheapwalkvalue(L, &t->array[i], depth + 1, mark);
+  for (i = 0; i < nodes; i++) {
+    Node *node = gnode(t, i);
+    if (!isempty(gval(node))) {
+      TValue key;
+      getnodekey(L, &key, node);
+      zenheapkey(L, &key);
+      zenheapwalkvalue(L, &key, depth + 1, mark);
+      zenheapwalkvalue(L, gval(node), depth + 1, mark);
+    }
+  }
+  if (t->metatable) zenheapwalktable(L, t->metatable, depth + 1, mark);
+}
+
+static void zenheapvalidation (lua_State *L) {
+  if (G(L)->zenvisitgen == UINT_MAX)
+    luaG_runerror(L, "Guarded HEAP validation generation exhausted");
+  G(L)->zenvisitgen++;
+}
+
+void luaH_zenheapattach (lua_State *L, Table *t) {
+  if (zenheapmarked(L, t) && t != G(L)->zenheapglobals) return;
+  zenheapvalidation(L);
+  zenheapwalktable(L, t, 0, 0);
+  zenheapwalktable(L, t, 0, 1);
+}
+
+void luaH_zenheapstart (lua_State *L) {
+  global_State *g = G(L);
+  Table *globals;
+  unsigned int i;
+  if (g->zenheapglobals || g->zenheapgen == UINT_MAX)
+    luaG_runerror(L, "Cannot start guarded HEAP execution");
+  globals = hvalue(luaH_getint(hvalue(&g->l_registry), LUA_RIDX_GLOBALS));
+  g->zenheapglobals = globals;
+  globals->zenheap = ++g->zenheapgen;
+  for (i = 0; i < sizeof(zenheaproots) / sizeof(*zenheaproots); i++) {
+    const TValue *root = luaH_getstr(globals, luaS_new(L, zenheaproots[i]));
+    if (!ttistable(root)) luaG_runerror(L, "Guarded HEAP root must be a table");
+    luaH_zenheapattach(L, hvalue(root));
+  }
+}
+
+void luaH_zenheapread (lua_State *L, Table *t, const TValue *key) {
+  if (zenheapmarked(L, t) && t != G(L)->zenheapglobals) zenheapkey(L, key);
+}
+
+/* A functional __index can produce a value that was never assigned. */
+void luaH_zenheapresult (lua_State *L, const TValue *value) {
+  if (sealeduserdata(value))
+    luaG_runerror(L, "Guarded reference in HEAP lookup");
+  if (ttistable(value) && G(L)->zenheapglobals)
+    luaH_zenheapattach(L, hvalue(value));
+}
+
+void luaH_zenheapwrite (lua_State *L, Table *t, const TValue *key,
+                        const TValue *value) {
+  unsigned int i;
+  if (!zenheapmarked(L, t)) return;
+  if (t == G(L)->zenheapglobals) {
+    for (i = 0; i < sizeof(zenheaproots) / sizeof(*zenheaproots); i++) {
+      if (!zenheapname(key, zenheaproots[i])) continue;
+      if (!ttistable(value)) luaG_runerror(L, "Guarded HEAP root must be a table");
+      luaH_zenheapattach(L, hvalue(value));
+      return;
+    }
+  }
+  else {
+    zenheapkey(L, key);
+    if (sealeduserdata(value)) luaG_runerror(L, "Guarded reference in HEAP");
+    if (key && ttistable(key) && ttistable(value)) {
+      zenheapvalidation(L);
+      zenheapwalktable(L, hvalue(key), 0, 0);
+      zenheapwalktable(L, hvalue(value), 0, 0);
+      zenheapwalktable(L, hvalue(key), 0, 1);
+      zenheapwalktable(L, hvalue(value), 0, 1);
+    }
+    else if (key && ttistable(key)) luaH_zenheapattach(L, hvalue(key));
+    else if (ttistable(value)) luaH_zenheapattach(L, hvalue(value));
+  }
+}
 
 void luaH_free (lua_State *L, Table *t) {
   freehash(L, t);

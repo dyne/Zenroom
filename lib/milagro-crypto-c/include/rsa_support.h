@@ -59,4 +59,19 @@ extern int	OAEP_ENCODE(int h,octet *M,csprng *R,octet *P,octet *F);
  */
 extern int  OAEP_DECODE(int h,octet *P,octet *F);
 
+typedef struct
+{
+    union { hash256 sha256; hash512 sha512; } state;
+    char digest[64], mask_digest[64];
+} AMCL_(rsa_hash_workspace);
+
+typedef struct
+{
+    AMCL_(rsa_hash_workspace) hash;
+    char dbmask[MAX_RSA_BYTES], seed[64], chash[64];
+} AMCL_(oaep_decode_workspace);
+
+extern int AMCL_(OAEP_DECODE_WORKSPACE)(int h,octet *P,octet *F,
+                                       AMCL_(oaep_decode_workspace) *work);
+
 #endif

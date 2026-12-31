@@ -128,6 +128,8 @@ void shake128(uint8_t *output, size_t outlen,
 /* One-stop SHAKE256 call */
 void shake256(uint8_t *output, size_t outlen,
               const uint8_t *input, size_t inlen);
+void shake256_workspace(uint8_t *output, size_t outlen, const uint8_t *input, size_t inlen,
+                        uint64_t workspace[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]);
 
 /* Initialize the incremental hashing state */
 void sha3_256_inc_init(sha3_256incctx *state);
@@ -169,5 +171,7 @@ void sha3_512_inc_ctx_release(sha3_512incctx *state);
 
 /* One-stop SHA3-512 shop */
 void sha3_512(uint8_t *output, const uint8_t *input, size_t inlen);
+void sha3_512_workspace(uint8_t *output, const uint8_t *input, size_t inlen,
+                        uint64_t workspace[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]);
 
 #endif

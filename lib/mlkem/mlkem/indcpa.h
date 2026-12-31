@@ -6,6 +6,7 @@
 #define MLK_INDCPA_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "cbmc.h"
 #include "common.h"
 #include "poly_k.h"
@@ -41,6 +42,22 @@ __contract__(
 );
 
 #define mlk_indcpa_keypair_derand MLK_NAMESPACE_K(indcpa_keypair_derand)
+#if MLKEM_K == 2
+#define mlk_indcpa_consumer_bytes MLK_NAMESPACE_K(indcpa_consumer_bytes)
+#define mlk_indcpa_enc_workspace MLK_NAMESPACE_K(indcpa_enc_workspace)
+#define mlk_indcpa_dec_workspace MLK_NAMESPACE_K(indcpa_dec_workspace)
+MLK_INTERNAL_API size_t mlk_indcpa_consumer_bytes(void);
+MLK_INTERNAL_API void mlk_indcpa_enc_workspace(uint8_t *ct, const uint8_t *message,
+        const uint8_t *pk, const uint8_t *coins, void *workspace);
+MLK_INTERNAL_API void mlk_indcpa_dec_workspace(uint8_t *message, const uint8_t *ct,
+        const uint8_t *sk, void *workspace);
+#define mlk_indcpa_keypair_workspace_bytes MLK_NAMESPACE_K(indcpa_keypair_workspace_bytes)
+#define mlk_indcpa_keypair_workspace MLK_NAMESPACE_K(indcpa_keypair_workspace)
+MLK_INTERNAL_API size_t mlk_indcpa_keypair_workspace_bytes(void);
+MLK_INTERNAL_API void mlk_indcpa_keypair_workspace(uint8_t pk[MLKEM_INDCPA_PUBLICKEYBYTES],
+        uint8_t sk[MLKEM_INDCPA_SECRETKEYBYTES], const uint8_t coins[MLKEM_SYMBYTES],
+        void *workspace);
+#endif
 /*************************************************
  * Name:        mlk_indcpa_keypair_derand
  *

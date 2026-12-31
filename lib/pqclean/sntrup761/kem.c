@@ -1,7 +1,10 @@
+#include <string.h>
+
 #include "api.h"
 #include "crypto_declassify.h"
 #include "crypto_sort_uint32.h"
 #include "params.h"
+#include "keypair_workspace.h"
 #include "randombytes.h"
 #include "sha2.h"
 
@@ -51,14 +54,6 @@ static void Rq_mult3(Fq *h, const Fq *f) {
     crypto_decode_pxint16(h, (const unsigned char *) h);
 }
 
-/* out = 1/(3*in) in Rq */
-/* caller must have 2p+1 bytes free in out, not just 2p */
-static void Rq_recip3(Fq *out, const small *in) {
-    crypto_core_inv((unsigned char *) out, (const unsigned char *) in);
-    /* could check byte 2*p for failure; but, in context, inv always works */
-    crypto_decode_pxint16(out, (unsigned char *) out);
-}
-
 /* ----- underlying hash function */
 
 #define Hash_bytes 32
@@ -74,8 +69,8 @@ static void Hash(unsigned char *out, const unsigned char *in, int inlen) {
 
 /* ----- higher-level randomness */
 
-static int Short_random(small *out, PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void *context) {
-    uint32 L[ppadsort];
+static int Short_random_workspace(small *out, PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void *context,
+        uint32 L[ppadsort]) {
     int i;
 
     if (fill(context, L, 4 * p) != 0) return -1;
@@ -96,11 +91,16 @@ static int Short_random(small *out, PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void 
     return 0;
 }
 
-static int Small_random(small *out, PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void *context) {
-    uint32 L[p];
+static int Short_random(small *out, PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void *context) {
+    uint32 L[ppadsort];
+    return Short_random_workspace(out, fill, context, L);
+}
+
+static int Small_random(small *out, PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void *context,
+        uint32 L[p]) {
     int i;
 
-    if (fill(context, L, sizeof L) != 0) return -1;
+    if (fill(context, L, p * sizeof(*L)) != 0) return -1;
     crypto_decode_pxint32(L, (unsigned char *) L);
     for (i = 0; i < p; ++i) {
         out[i] = (small) ((((L[i] & 0x3fffffff) * 3) >> 30) - 1);
@@ -138,34 +138,44 @@ static void Hide(unsigned char *x, unsigned char *c, unsigned char *r_enc, const
 }
 
 
-int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair_rng(uint8_t *pk, uint8_t *sk,
-        PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void *context) {
-    small g[p];
+struct sntrup_keygen_workspace {
+    small g[p], f[p], inverse[p + 1];
+    Fq h[p + 1];
+    union {
+        uint32 random[ppadsort];
+        struct sntrup_inv3_workspace inv3;
+        struct sntrup_inv_workspace inv;
+        struct sntrup_mul_workspace mul;
+    } scratch;
+};
+
+size_t PQCLEAN_SNTRUP761_CLEAN_keypair_workspace_bytes(void) {
+    return sizeof(struct sntrup_keygen_workspace);
+}
+
+int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair_workspace(uint8_t *pk, uint8_t *sk,
+        PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void *context, void *workspace) {
+    struct sntrup_keygen_workspace *work = workspace;
     for (;;) {
-        if (Small_random(g, fill, context) != 0) return -1;
-        {
-            small v[p + 1];
-            small vp;
-            crypto_core_inv3((unsigned char *) v, (const unsigned char *) g);
-            vp = v[p];
-            crypto_declassify(&vp, sizeof vp);
-            if (vp == 0) {
-                Small_encode(sk + Small_bytes, v);
-                break;
-            }
+        if (Small_random(work->g, fill, context, work->scratch.random) != 0) return -1;
+        PQCLEAN_SNTRUP761_CLEAN_inv3_workspace((unsigned char *)work->inverse,
+                (const unsigned char *)work->g, &work->scratch.inv3);
+        small status = work->inverse[p];
+        crypto_declassify(&status, sizeof status);
+        if (status == 0) {
+            Small_encode(sk + Small_bytes, work->inverse);
+            break;
         }
     }
-    {
-        small f[p];
-        if (Short_random(f, fill, context) != 0) return -1;
-        Small_encode(sk, f);
-        {
-            Fq h[p + 1];
-            Rq_recip3(h, f); /* always works */
-            Rq_mult_small(h, g);
-            Rq_encode(pk, h);
-        }
-    }
+
+    if (Short_random_workspace(work->f, fill, context, work->scratch.random) != 0) return -1;
+    Small_encode(sk, work->f);
+    /* Multiplication accepts the reciprocal's packed output directly. */
+    unsigned char *h = (unsigned char *)work->h;
+    PQCLEAN_SNTRUP761_CLEAN_inv_workspace(h, (const unsigned char *)work->f, &work->scratch.inv);
+    PQCLEAN_SNTRUP761_CLEAN_mul_workspace(h, h, (const unsigned char *)work->g, &work->scratch.mul);
+    crypto_decode_pxint16(work->h, h);
+    Rq_encode(pk, work->h);
     {
         int i;
         unsigned char sksave = sk[SecretKeys_bytes - 1];
@@ -180,6 +190,12 @@ int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair_rng(uint8_t *pk, uint8_t *sk,
     return 0;
 }
 
+int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair_rng(uint8_t *pk, uint8_t *sk,
+        PQCLEAN_SNTRUP761_CLEAN_rng_fill fill, void *context) {
+    struct sntrup_keygen_workspace work;
+    return PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair_workspace(pk, sk, fill, context, &work);
+}
+
 static int system_rng_fill(void *context, void *output, size_t length) {
     (void)context;
     return randombytes(output, length);
@@ -189,7 +205,7 @@ int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair(uint8_t *pk, uint8_t *sk) {
     return PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair_rng(pk, sk, system_rng_fill, NULL);
 }
 
-int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_pubgen(uint8_t *pk, uint8_t *sk) {
+int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_pubgen(uint8_t *pk, const uint8_t *sk) {
   int i;
   for (i=0; i < PublicKeys_bytes; ++i) {
     pk[i] = sk[SecretKeys_bytes+i];
@@ -228,6 +244,51 @@ int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_enc_rng(uint8_t *c, uint8_t *k, const uin
 
 int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_enc(uint8_t *c, uint8_t *k, const uint8_t *pk) {
     return PQCLEAN_SNTRUP761_CLEAN_crypto_kem_enc_rng(c, k, pk, system_rng_fill, NULL);
+}
+
+struct sntrup_dec_workspace {
+    Fq d[p], h[p];
+    Inputs r, small_key, e;
+    unsigned char r_enc[1 + Small_bytes];
+    unsigned char cnew[Ciphertexts_bytes + Confirm_bytes];
+    unsigned char x[1 + Hash_bytes + Ciphertexts_bytes + Confirm_bytes];
+    unsigned char sha_state[PQC_SHA512CTX_BYTES], sha_padding[256], sha_digest[64];
+    uint64_t sha_working[8];
+    union {
+        struct sntrup_mul_workspace rq;
+        struct sntrup_mult3_workspace r3;
+    } multiply;
+};
+
+static void Dec_hash(unsigned char *out, const unsigned char *in, size_t length,
+                    struct sntrup_dec_workspace *work) {
+    sha512_workspace(work->sha_digest, in, length, work->sha_state, work->sha_padding, work->sha_working);
+    memcpy(out, work->sha_digest, Hash_bytes);
+}
+
+static void Dec_multiply(Fq *h, const small *g, struct sntrup_dec_workspace *work) {
+    crypto_encode_pxint16((unsigned char *)h, h);
+    PQCLEAN_SNTRUP761_CLEAN_mul_workspace((unsigned char *)h, (const unsigned char *)h,
+                                         (const unsigned char *)g, &work->multiply.rq);
+    crypto_decode_pxint16(h, (const unsigned char *)h);
+}
+
+static void Dec_hide(unsigned char *x, unsigned char *c, unsigned char *r_enc, const Inputs r, const unsigned char *pk, const unsigned char *cache,
+                     struct sntrup_dec_workspace *work) {
+    Fq *h = work->h;
+    int i;
+
+    Small_encode(r_enc + 1, r);
+    Rq_decode(h, pk);
+    Dec_multiply(h, r, work);
+    Round_and_encode(c, h);
+    r_enc[0] = 3;
+    Dec_hash(x + 1, r_enc, 1 + Small_bytes, work);
+    for (i = 0; i < Hash_bytes; ++i) {
+        x[1 + Hash_bytes + i] = cache[i];
+    }
+    x[0] = 2;
+    Dec_hash(c + Ciphertexts_bytes, x, 1 + Hash_bytes * 2, work);
 }
 
 int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec(uint8_t *k, const uint8_t *c, const uint8_t *sk) {
@@ -272,5 +333,40 @@ int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec(uint8_t *k, const uint8_t *c, const u
         x[0] = (unsigned char) (1 + mask);
         Hash(k, x, sizeof x);
     }
+    return 0;
+}
+
+size_t PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec_workspace_bytes(void) {
+    return sizeof(struct sntrup_dec_workspace) + _Alignof(struct sntrup_dec_workspace) - 1;
+}
+
+int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec_workspace(uint8_t *k, const uint8_t *c,
+        const uint8_t *sk, void *workspace) {
+    const uintptr_t alignment = _Alignof(struct sntrup_dec_workspace);
+    struct sntrup_dec_workspace *work =
+        (struct sntrup_dec_workspace *)(((uintptr_t)workspace + alignment - 1) & ~(alignment - 1));
+    const unsigned char *pk = sk + SecretKeys_bytes;
+    const unsigned char *rho = pk + PublicKeys_bytes;
+    const unsigned char *cache = rho + Small_bytes;
+
+    Rounded_decode(work->d, c);
+    Small_decode(work->small_key, sk);
+    Dec_multiply(work->d, work->small_key, work);
+    Rq_mult3(work->d, work->d);
+    R3_fromRq(work->e, work->d);
+    Small_decode(work->small_key, sk + Small_bytes);
+    PQCLEAN_SNTRUP761_CLEAN_mult3_workspace((unsigned char *)work->r, (const unsigned char *)work->e,
+        (const unsigned char *)work->small_key, &work->multiply.r3);
+    crypto_core_wforce((unsigned char *)work->r, (unsigned char *)work->r);
+
+    Dec_hide(work->x, work->cnew, work->r_enc, work->r, pk, cache, work);
+    const int mask = crypto_verify_clen(c, work->cnew);
+    for (int i = 0; i < Small_bytes; ++i) {
+        work->r_enc[i + 1] ^= (unsigned char)(mask & (work->r_enc[i + 1] ^ rho[i]));
+    }
+    Dec_hash(work->x + 1, work->r_enc, sizeof work->r_enc, work);
+    memcpy(work->x + 1 + Hash_bytes, c, Ciphertexts_bytes + Confirm_bytes);
+    work->x[0] = (unsigned char)(1 + mask);
+    Dec_hash(k, work->x, sizeof work->x, work);
     return 0;
 }

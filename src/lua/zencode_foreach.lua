@@ -21,12 +21,26 @@
 --on Monday, 22th December 2025
 --]]
 
+local guarded_cursors = setmetatable({}, {__mode = 'k'})
+
+function ZEN:keyring_cursor(name)
+    local info = self.ITER_head
+    while info do
+        local cursors = guarded_cursors[info]
+        if cursors and cursors[name] then return cursors[name], info.pos end
+        info = info.parent
+    end
+    return name, 0
+end
+
 local function clear_iterators()
     local info = ZEN.ITER_head
-    if not info.names then return end
-    for _,v in pairs(info.names) do
-        ACK[v] = nil
-        CODEC[v] = nil
+    guarded_cursors[info] = nil
+    if info.names then
+        for _,v in pairs(info.names) do
+            ACK[v] = nil
+            CODEC[v] = nil
+        end
     end
     info.names = nil
     info.pos = 0
@@ -41,8 +55,28 @@ local function init_iterator(name)
     end
 end
 
+local function guarded_iterator(info, alias, source, count)
+    if info.pos > count then
+        clear_iterators()
+        return false
+    end
+    local cursors = guarded_cursors[info]
+    if not cursors then
+        cursors = {}
+        guarded_cursors[info] = cursors
+    end
+    if info.pos == 1 then empty(alias) end
+    cursors[alias] = source
+    return true
+end
+
 Foreach("'' in ''", function(name, collection)
     local info = ZEN.ITER_head
+    local count = ZEN.keyring_source_count(collection, WHO and uscore(WHO))
+    if count then
+        guarded_iterator(info, name, collection, count)
+        return
+    end
     local col = have(collection)
     local collection_codec = CODEC[collection]
 
@@ -140,23 +174,23 @@ end)
 local function _zip_with_prefix(name, ...)
     local info = ZEN.ITER_head
     local arrays_names = {...}
-    local encoding_fn = {}
-
     for _, n in pairs(arrays_names) do
-        local v, c = have(n)
         local prefixed_name = uscore(name..n)
-        -- on first iterations checks that are all arrays
-        if info.pos == 1 then
-            if (c.zentype ~= "a") then
-                error("Can only iterate over arrays: "..n.." is "..c.zentype, 2)
-            end
-            init_iterator(prefixed_name)
-        end
-        -- terminate loop as soon as one array ends
-        if not v[info.pos] then
-            clear_iterators()
-            return
+        local count = ZEN.keyring_source_count(n, WHO and uscore(WHO))
+        if count then
+            if not guarded_iterator(info, prefixed_name, n, count) then return end
         else
+            local v, c = have(n)
+            if info.pos == 1 then
+                if c.zentype ~= "a" then
+                    error("Can only iterate over arrays: "..n.." is "..c.zentype, 2)
+                end
+                init_iterator(prefixed_name)
+            end
+            if not v[info.pos] then
+                clear_iterators()
+                return
+            end
             ACK[prefixed_name] = v[info.pos]
             if not CODEC[prefixed_name] then
                 local n_codec = { encoding = c.encoding }

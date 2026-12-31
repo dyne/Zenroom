@@ -53,8 +53,7 @@ ZEN:add_schema(
 
 -- generate the private key
 When("create eddsa key",function()
-	initkeyring'eddsa'
-	ACK.keyring.eddsa = ED.secgen()
+	createkey'eddsa'
 end)
 
 -- generate the public key
@@ -67,10 +66,7 @@ When("create eddsa public key",function()
 end)
 
 local function _pubkey_from_secret(sec)
-   local sk = have(sec)
-   initkeyring'eddsa'
-   ED.pubgen(sk)
-   ACK.keyring.eddsa = sk
+   createkey('eddsa', sec)
 end
 
 When("create eddsa key with secret key ''",
@@ -82,7 +78,7 @@ When("create eddsa key with secret ''",
 )
 
 When("create eddsa public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('eddsa', sec)
 	empty'eddsa public key'
 	ACK.eddsa_public_key = ED.pubgen(sk)
 	new_codec('eddsa public key', { zentype = 'e',

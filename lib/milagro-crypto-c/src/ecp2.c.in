@@ -20,6 +20,7 @@ under the License.
 /* AMCL Weierstrass elliptic curve functions over FP2 */
 /* SU=m, m is Stack Usage */
 
+#include "operation_scratch.h"
 #include "ecp2_ZZZ.h"
 
 int ECP2_ZZZ_isinf(ECP2_ZZZ *P)
@@ -64,7 +65,8 @@ static int teq(sign32 b,sign32 c)
 /* Constant time select from pre-computed table */
 static void ECP2_ZZZ_select(ECP2_ZZZ *P,ECP2_ZZZ W[],sign32 b)
 {
-    ECP2_ZZZ MP;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(ECP2_ZZZ, MP);
     sign32 m=b>>31;
     sign32 babs=(b^m)-m;
 
@@ -79,9 +81,9 @@ static void ECP2_ZZZ_select(ECP2_ZZZ *P,ECP2_ZZZ W[],sign32 b)
     ECP2_ZZZ_cmove(P,&W[6],teq(babs,6));
     ECP2_ZZZ_cmove(P,&W[7],teq(babs,7));
 
-    ECP2_ZZZ_copy(&MP,P);
-    ECP2_ZZZ_neg(&MP);  // minus P
-    ECP2_ZZZ_cmove(P,&MP,(int)(m&1));
+    ECP2_ZZZ_copy(MP,P);
+    ECP2_ZZZ_neg(MP);  // minus P
+    ECP2_ZZZ_cmove(P,MP,(int)(m&1));
 }
 
 /* return 1 if P==Q, else 0 */
@@ -104,10 +106,12 @@ int ECP2_ZZZ_equals(ECP2_ZZZ *P,ECP2_ZZZ *Q)
 /* SU= 232 */
 void ECP2_ZZZ_affine(ECP2_ZZZ *P)
 {
-    FP2_YYY one,iz;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP2_YYY, one);
+    AMCL_SCRATCH_TEMP(FP2_YYY, iz);
     if (ECP2_ZZZ_isinf(P)) return;
 
-    FP2_YYY_one(&one);
+    FP2_YYY_one(one);
     if (FP2_YYY_isunity(&(P->z)))
     {
         FP2_YYY_reduce(&(P->x));
@@ -115,25 +119,26 @@ void ECP2_ZZZ_affine(ECP2_ZZZ *P)
         return;
     }
 
-    FP2_YYY_inv(&iz,&(P->z));
-    FP2_YYY_mul(&(P->x),&(P->x),&iz);
-    FP2_YYY_mul(&(P->y),&(P->y),&iz);
+    FP2_YYY_inv(iz,&(P->z));
+    FP2_YYY_mul(&(P->x),&(P->x),iz);
+    FP2_YYY_mul(&(P->y),&(P->y),iz);
 
     FP2_YYY_reduce(&(P->x));
     FP2_YYY_reduce(&(P->y));
-    FP2_YYY_copy(&(P->z),&one);
+    FP2_YYY_copy(&(P->z),one);
 }
 
 /* extract x, y from point P */
 /* SU= 16 */
 int ECP2_ZZZ_get(FP2_YYY *x,FP2_YYY *y,ECP2_ZZZ *P)
 {
-    ECP2_ZZZ W;
-    ECP2_ZZZ_copy(&W,P);
-    ECP2_ZZZ_affine(&W);
-    if (ECP2_ZZZ_isinf(&W)) return -1;
-    FP2_YYY_copy(y,&(W.y));
-    FP2_YYY_copy(x,&(W.x));
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(ECP2_ZZZ, W);
+    ECP2_ZZZ_copy(W,P);
+    ECP2_ZZZ_affine(W);
+    if (ECP2_ZZZ_isinf(W)) return -1;
+    FP2_YYY_copy(y,&(W->y));
+    FP2_YYY_copy(x,&(W->x));
     return 0;
 }
 
@@ -178,18 +183,20 @@ void ECP2_ZZZ_outputxyz(ECP2_ZZZ *P)
 /* Convert Q to octet string */
 void ECP2_ZZZ_toOctet(octet *W,ECP2_ZZZ *Q)
 {
-    BIG_XXX b;
-    FP2_YYY qx,qy;
-    ECP2_ZZZ_get(&qx,&qy,Q);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, b);
+    AMCL_SCRATCH_TEMP(FP2_YYY, qx);
+    AMCL_SCRATCH_TEMP(FP2_YYY, qy);
+    ECP2_ZZZ_get(qx,qy,Q);
 
-    FP_YYY_redc(b,&(qx.a));
-    BIG_XXX_toBytes(&(W->val[0]),b);
-    FP_YYY_redc(b,&(qx.b));
-    BIG_XXX_toBytes(&(W->val[MODBYTES_XXX]),b);
-    FP_YYY_redc(b,&(qy.a));
-    BIG_XXX_toBytes(&(W->val[2*MODBYTES_XXX]),b);
-    FP_YYY_redc(b,&(qy.b));
-    BIG_XXX_toBytes(&(W->val[3*MODBYTES_XXX]),b);
+    FP_YYY_redc((*b),&(qx->a));
+    BIG_XXX_toBytes(&(W->val[0]),(*b));
+    FP_YYY_redc((*b),&(qx->b));
+    BIG_XXX_toBytes(&(W->val[MODBYTES_XXX]),(*b));
+    FP_YYY_redc((*b),&(qy->a));
+    BIG_XXX_toBytes(&(W->val[2*MODBYTES_XXX]),(*b));
+    FP_YYY_redc((*b),&(qy->b));
+    BIG_XXX_toBytes(&(W->val[3*MODBYTES_XXX]),(*b));
 
     W->len=4*MODBYTES_XXX;
 
@@ -303,48 +310,54 @@ void ECP2_ZZZ_neg(ECP2_ZZZ *P)
 /* SU= 448 */
 int ECP2_ZZZ_dbl(ECP2_ZZZ *P)
 {
-    FP2_YYY t0,t1,t2,iy,x3,y3;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP2_YYY, t0);
+    AMCL_SCRATCH_TEMP(FP2_YYY, t1);
+    AMCL_SCRATCH_TEMP(FP2_YYY, t2);
+    AMCL_SCRATCH_TEMP(FP2_YYY, iy);
+    AMCL_SCRATCH_TEMP(FP2_YYY, x3);
+    AMCL_SCRATCH_TEMP(FP2_YYY, y3);
 
-    FP2_YYY_copy(&iy,&(P->y));		//FP2 iy=new FP2(y);
+    FP2_YYY_copy(iy,&(P->y));		//FP2 iy=new FP2(y);
 #if SEXTIC_TWIST_ZZZ==D_TYPE
-    FP2_YYY_mul_ip(&iy);			//iy.mul_ip();
-    FP2_YYY_norm(&iy);				//iy.norm();
+    FP2_YYY_mul_ip(iy);			//iy.mul_ip();
+    FP2_YYY_norm(iy);				//iy.norm();
 #endif
-    FP2_YYY_sqr(&t0,&(P->y));			//t0.sqr();
+    FP2_YYY_sqr(t0,&(P->y));			//t0.sqr();
 #if SEXTIC_TWIST_ZZZ==D_TYPE
-    FP2_YYY_mul_ip(&t0);			//t0.mul_ip();
+    FP2_YYY_mul_ip(t0);			//t0.mul_ip();
 #endif
-    FP2_YYY_mul(&t1,&iy,&(P->z));	//t1.mul(z);
-    FP2_YYY_sqr(&t2,&(P->z));				//t2.sqr();
+    FP2_YYY_mul(t1,iy,&(P->z));	//t1.mul(z);
+    FP2_YYY_sqr(t2,&(P->z));				//t2.sqr();
 
-    FP2_YYY_add(&(P->z),&t0,&t0);	//z.add(t0);
+    FP2_YYY_add(&(P->z),t0,t0);	//z.add(t0);
     FP2_YYY_norm(&(P->z));				//z.norm();
     FP2_YYY_add(&(P->z),&(P->z),&(P->z));	//z.add(z);
     FP2_YYY_add(&(P->z),&(P->z),&(P->z));	//z.add(z);
     FP2_YYY_norm(&(P->z));			//z.norm();
 
-    FP2_YYY_imul(&t2,&t2,3*CURVE_B_I_ZZZ);	//t2.imul(3*ROM.CURVE_B_I);
+    FP2_YYY_imul(t2,t2,3*CURVE_B_I_ZZZ);	//t2.imul(3*ROM.CURVE_B_I);
 #if SEXTIC_TWIST_ZZZ==M_TYPE
-    FP2_YYY_mul_ip(&t2);
-    FP2_YYY_norm(&t2);
+    FP2_YYY_mul_ip(t2);
+    FP2_YYY_norm(t2);
 #endif
 
-    FP2_YYY_mul(&x3,&t2,&(P->z));	//x3.mul(z);
+    FP2_YYY_mul(x3,t2,&(P->z));	//x3.mul(z);
 
-    FP2_YYY_add(&y3,&t0,&t2);		//y3.add(t2);
-    FP2_YYY_norm(&y3);				//y3.norm();
-    FP2_YYY_mul(&(P->z),&(P->z),&t1);	//z.mul(t1);
+    FP2_YYY_add(y3,t0,t2);		//y3.add(t2);
+    FP2_YYY_norm(y3);				//y3.norm();
+    FP2_YYY_mul(&(P->z),&(P->z),t1);	//z.mul(t1);
 
-    FP2_YYY_add(&t1,&t2,&t2);		//t1.add(t2);
-    FP2_YYY_add(&t2,&t2,&t1);		//t2.add(t1);
-    FP2_YYY_norm(&t2);				//t2.norm();
-    FP2_YYY_sub(&t0,&t0,&t2);		//t0.sub(t2);
-    FP2_YYY_norm(&t0);				//t0.norm();                           //y^2-9bz^2
-    FP2_YYY_mul(&y3,&y3,&t0);		//y3.mul(t0);
-    FP2_YYY_add(&(P->y),&y3,&x3);		//y3.add(x3);                          //(y^2+3z*2)(y^2-9z^2)+3b.z^2.8y^2
-    FP2_YYY_mul(&t1,&(P->x),&iy);		//t1.mul(iy);						//
-    FP2_YYY_norm(&t0);			//x.norm();
-    FP2_YYY_mul(&(P->x),&t0,&t1);	//x.mul(t1);
+    FP2_YYY_add(t1,t2,t2);		//t1.add(t2);
+    FP2_YYY_add(t2,t2,t1);		//t2.add(t1);
+    FP2_YYY_norm(t2);				//t2.norm();
+    FP2_YYY_sub(t0,t0,t2);		//t0.sub(t2);
+    FP2_YYY_norm(t0);				//t0.norm();                           //y^2-9bz^2
+    FP2_YYY_mul(y3,y3,t0);		//y3.mul(t0);
+    FP2_YYY_add(&(P->y),y3,x3);		//y3.add(x3);                          //(y^2+3z*2)(y^2-9z^2)+3b.z^2.8y^2
+    FP2_YYY_mul(t1,&(P->x),iy);		//t1.mul(iy);						//
+    FP2_YYY_norm(t0);			//x.norm();
+    FP2_YYY_mul(&(P->x),t0,t1);	//x.mul(t1);
     FP2_YYY_add(&(P->x),&(P->x),&(P->x));	//x.add(x);       //(y^2-9bz^2)xy2
 
     FP2_YYY_norm(&(P->x));			//x.norm();
@@ -357,81 +370,89 @@ int ECP2_ZZZ_dbl(ECP2_ZZZ *P)
 /* SU= 400 */
 int ECP2_ZZZ_add(ECP2_ZZZ *P,ECP2_ZZZ *Q)
 {
-    FP2_YYY t0,t1,t2,t3,t4,x3,y3,z3;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP2_YYY, t0);
+    AMCL_SCRATCH_TEMP(FP2_YYY, t1);
+    AMCL_SCRATCH_TEMP(FP2_YYY, t2);
+    AMCL_SCRATCH_TEMP(FP2_YYY, t3);
+    AMCL_SCRATCH_TEMP(FP2_YYY, t4);
+    AMCL_SCRATCH_TEMP(FP2_YYY, x3);
+    AMCL_SCRATCH_TEMP(FP2_YYY, y3);
+    AMCL_SCRATCH_TEMP(FP2_YYY, z3);
     int b3=3*CURVE_B_I_ZZZ;
 
-    FP2_YYY_mul(&t0,&(P->x),&(Q->x));	//t0.mul(Q.x);         // x.Q.x
-    FP2_YYY_mul(&t1,&(P->y),&(Q->y));	//t1.mul(Q.y);		 // y.Q.y
+    FP2_YYY_mul(t0,&(P->x),&(Q->x));	//t0.mul(Q.x);         // x.Q.x
+    FP2_YYY_mul(t1,&(P->y),&(Q->y));	//t1.mul(Q.y);		 // y.Q.y
 
-    FP2_YYY_mul(&t2,&(P->z),&(Q->z));	//t2.mul(Q.z);
-    FP2_YYY_add(&t3,&(P->x),&(P->y));	//t3.add(y);
-    FP2_YYY_norm(&t3);				//t3.norm();          //t3=X1+Y1
+    FP2_YYY_mul(t2,&(P->z),&(Q->z));	//t2.mul(Q.z);
+    FP2_YYY_add(t3,&(P->x),&(P->y));	//t3.add(y);
+    FP2_YYY_norm(t3);				//t3.norm();          //t3=X1+Y1
 
-    FP2_YYY_add(&t4,&(Q->x),&(Q->y));	//t4.add(Q.y);
-    FP2_YYY_norm(&t4);				//t4.norm();			//t4=X2+Y2
-    FP2_YYY_mul(&t3,&t3,&t4);		//t3.mul(t4);						//t3=(X1+Y1)(X2+Y2)
-    FP2_YYY_add(&t4,&t0,&t1);		//t4.add(t1);		//t4=X1.X2+Y1.Y2
+    FP2_YYY_add(t4,&(Q->x),&(Q->y));	//t4.add(Q.y);
+    FP2_YYY_norm(t4);				//t4.norm();			//t4=X2+Y2
+    FP2_YYY_mul(t3,t3,t4);		//t3.mul(t4);						//t3=(X1+Y1)(X2+Y2)
+    FP2_YYY_add(t4,t0,t1);		//t4.add(t1);		//t4=X1.X2+Y1.Y2
 
-    FP2_YYY_sub(&t3,&t3,&t4);		//t3.sub(t4);
-    FP2_YYY_norm(&t3);				//t3.norm();
+    FP2_YYY_sub(t3,t3,t4);		//t3.sub(t4);
+    FP2_YYY_norm(t3);				//t3.norm();
 #if SEXTIC_TWIST_ZZZ==D_TYPE
-    FP2_YYY_mul_ip(&t3);			//t3.mul_ip();
-    FP2_YYY_norm(&t3);				//t3.norm();         //t3=(X1+Y1)(X2+Y2)-(X1.X2+Y1.Y2) = X1.Y2+X2.Y1
+    FP2_YYY_mul_ip(t3);			//t3.mul_ip();
+    FP2_YYY_norm(t3);				//t3.norm();         //t3=(X1+Y1)(X2+Y2)-(X1.X2+Y1.Y2) = X1.Y2+X2.Y1
 #endif
-    FP2_YYY_add(&t4,&(P->y),&(P->z));	//t4.add(z);
-    FP2_YYY_norm(&t4);				//t4.norm();			//t4=Y1+Z1
-    FP2_YYY_add(&x3,&(Q->y),&(Q->z));	//x3.add(Q.z);
-    FP2_YYY_norm(&x3);				//x3.norm();			//x3=Y2+Z2
+    FP2_YYY_add(t4,&(P->y),&(P->z));	//t4.add(z);
+    FP2_YYY_norm(t4);				//t4.norm();			//t4=Y1+Z1
+    FP2_YYY_add(x3,&(Q->y),&(Q->z));	//x3.add(Q.z);
+    FP2_YYY_norm(x3);				//x3.norm();			//x3=Y2+Z2
 
-    FP2_YYY_mul(&t4,&t4,&x3);		//t4.mul(x3);						//t4=(Y1+Z1)(Y2+Z2)
-    FP2_YYY_add(&x3,&t1,&t2);		//x3.add(t2);						//X3=Y1.Y2+Z1.Z2
+    FP2_YYY_mul(t4,t4,x3);		//t4.mul(x3);						//t4=(Y1+Z1)(Y2+Z2)
+    FP2_YYY_add(x3,t1,t2);		//x3.add(t2);						//X3=Y1.Y2+Z1.Z2
 
-    FP2_YYY_sub(&t4,&t4,&x3);		//t4.sub(x3);
-    FP2_YYY_norm(&t4);				//t4.norm();
+    FP2_YYY_sub(t4,t4,x3);		//t4.sub(x3);
+    FP2_YYY_norm(t4);				//t4.norm();
 #if SEXTIC_TWIST_ZZZ==D_TYPE
-    FP2_YYY_mul_ip(&t4);			//t4.mul_ip();
-    FP2_YYY_norm(&t4);				//t4.norm();          //t4=(Y1+Z1)(Y2+Z2) - (Y1.Y2+Z1.Z2) = Y1.Z2+Y2.Z1
+    FP2_YYY_mul_ip(t4);			//t4.mul_ip();
+    FP2_YYY_norm(t4);				//t4.norm();          //t4=(Y1+Z1)(Y2+Z2) - (Y1.Y2+Z1.Z2) = Y1.Z2+Y2.Z1
 #endif
-    FP2_YYY_add(&x3,&(P->x),&(P->z));	//x3.add(z);
-    FP2_YYY_norm(&x3);				//x3.norm();	// x3=X1+Z1
-    FP2_YYY_add(&y3,&(Q->x),&(Q->z));	//y3.add(Q.z);
-    FP2_YYY_norm(&y3);				//y3.norm();				// y3=X2+Z2
-    FP2_YYY_mul(&x3,&x3,&y3);		//x3.mul(y3);							// x3=(X1+Z1)(X2+Z2)
-    FP2_YYY_add(&y3,&t0,&t2);		//y3.add(t2);							// y3=X1.X2+Z1+Z2
-    FP2_YYY_sub(&y3,&x3,&y3);		//y3.rsub(x3);
-    FP2_YYY_norm(&y3);				//y3.norm();				// y3=(X1+Z1)(X2+Z2) - (X1.X2+Z1.Z2) = X1.Z2+X2.Z1
+    FP2_YYY_add(x3,&(P->x),&(P->z));	//x3.add(z);
+    FP2_YYY_norm(x3);				//x3.norm();	// x3=X1+Z1
+    FP2_YYY_add(y3,&(Q->x),&(Q->z));	//y3.add(Q.z);
+    FP2_YYY_norm(y3);				//y3.norm();				// y3=X2+Z2
+    FP2_YYY_mul(x3,x3,y3);		//x3.mul(y3);							// x3=(X1+Z1)(X2+Z2)
+    FP2_YYY_add(y3,t0,t2);		//y3.add(t2);							// y3=X1.X2+Z1+Z2
+    FP2_YYY_sub(y3,x3,y3);		//y3.rsub(x3);
+    FP2_YYY_norm(y3);				//y3.norm();				// y3=(X1+Z1)(X2+Z2) - (X1.X2+Z1.Z2) = X1.Z2+X2.Z1
 #if SEXTIC_TWIST_ZZZ==D_TYPE
-    FP2_YYY_mul_ip(&t0);			//t0.mul_ip();
-    FP2_YYY_norm(&t0);				//t0.norm(); // x.Q.x
-    FP2_YYY_mul_ip(&t1);			//t1.mul_ip();
-    FP2_YYY_norm(&t1);				//t1.norm(); // y.Q.y
+    FP2_YYY_mul_ip(t0);			//t0.mul_ip();
+    FP2_YYY_norm(t0);				//t0.norm(); // x.Q.x
+    FP2_YYY_mul_ip(t1);			//t1.mul_ip();
+    FP2_YYY_norm(t1);				//t1.norm(); // y.Q.y
 #endif
-    FP2_YYY_add(&x3,&t0,&t0);		//x3.add(t0);
-    FP2_YYY_add(&t0,&t0,&x3);		//t0.add(x3);
-    FP2_YYY_norm(&t0);				//t0.norm();
-    FP2_YYY_imul(&t2,&t2,b3);		//t2.imul(b);
+    FP2_YYY_add(x3,t0,t0);		//x3.add(t0);
+    FP2_YYY_add(t0,t0,x3);		//t0.add(x3);
+    FP2_YYY_norm(t0);				//t0.norm();
+    FP2_YYY_imul(t2,t2,b3);		//t2.imul(b);
 #if SEXTIC_TWIST_ZZZ==M_TYPE
-    FP2_YYY_mul_ip(&t2);
-    FP2_YYY_norm(&t2);
+    FP2_YYY_mul_ip(t2);
+    FP2_YYY_norm(t2);
 #endif
-    FP2_YYY_add(&z3,&t1,&t2);		//z3.add(t2);
-    FP2_YYY_norm(&z3);				//z3.norm();
-    FP2_YYY_sub(&t1,&t1,&t2);		//t1.sub(t2);
-    FP2_YYY_norm(&t1);				//t1.norm();
-    FP2_YYY_imul(&y3,&y3,b3);		//y3.imul(b);
+    FP2_YYY_add(z3,t1,t2);		//z3.add(t2);
+    FP2_YYY_norm(z3);				//z3.norm();
+    FP2_YYY_sub(t1,t1,t2);		//t1.sub(t2);
+    FP2_YYY_norm(t1);				//t1.norm();
+    FP2_YYY_imul(y3,y3,b3);		//y3.imul(b);
 #if SEXTIC_TWIST_ZZZ==M_TYPE
-    FP2_YYY_mul_ip(&y3);
-    FP2_YYY_norm(&y3);
+    FP2_YYY_mul_ip(y3);
+    FP2_YYY_norm(y3);
 #endif
-    FP2_YYY_mul(&x3,&y3,&t4);		//x3.mul(t4);
-    FP2_YYY_mul(&t2,&t3,&t1);		//t2.mul(t1);
-    FP2_YYY_sub(&(P->x),&t2,&x3);		//x3.rsub(t2);
-    FP2_YYY_mul(&y3,&y3,&t0);		//y3.mul(t0);
-    FP2_YYY_mul(&t1,&t1,&z3);		//t1.mul(z3);
-    FP2_YYY_add(&(P->y),&y3,&t1);		//y3.add(t1);
-    FP2_YYY_mul(&t0,&t0,&t3);		//t0.mul(t3);
-    FP2_YYY_mul(&z3,&z3,&t4);		//z3.mul(t4);
-    FP2_YYY_add(&(P->z),&z3,&t0);		//z3.add(t0);
+    FP2_YYY_mul(x3,y3,t4);		//x3.mul(t4);
+    FP2_YYY_mul(t2,t3,t1);		//t2.mul(t1);
+    FP2_YYY_sub(&(P->x),t2,x3);		//x3.rsub(t2);
+    FP2_YYY_mul(y3,y3,t0);		//y3.mul(t0);
+    FP2_YYY_mul(t1,t1,z3);		//t1.mul(z3);
+    FP2_YYY_add(&(P->y),y3,t1);		//y3.add(t1);
+    FP2_YYY_mul(t0,t0,t3);		//t0.mul(t3);
+    FP2_YYY_mul(z3,z3,t4);		//z3.mul(t4);
+    FP2_YYY_add(&(P->z),z3,t0);		//z3.add(t0);
 
     FP2_YYY_norm(&(P->x));			//x.norm();
     FP2_YYY_norm(&(P->y));			//y.norm();
@@ -444,34 +465,35 @@ int ECP2_ZZZ_add(ECP2_ZZZ *P,ECP2_ZZZ *Q)
 /* SU= 16 */
 void ECP2_ZZZ_sub(ECP2_ZZZ *P,ECP2_ZZZ *Q)
 {
-    ECP2_ZZZ NQ;
-    ECP2_ZZZ_copy(&NQ,Q);
-    ECP2_ZZZ_neg(&NQ);
-    ECP2_ZZZ_add(P,&NQ);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(ECP2_ZZZ, NQ);
+    ECP2_ZZZ_copy(NQ,Q);
+    ECP2_ZZZ_neg(NQ);
+    ECP2_ZZZ_add(P,NQ);
 }
 
 /* P*=e */
 /* SU= 280 */
-void ECP2_ZZZ_mul(ECP2_ZZZ *P,BIG_XXX e)
+void ECP2_ZZZ_mul_using(ECP2_ZZZ *P,BIG_XXX e,ECP2_ZZZ_mul_workspace *work)
 {
     /* fixed size windows */
     int i,nb,s,ns;
-    BIG_XXX mt,t;
-    ECP2_ZZZ Q,W[8],C;
-    sign8 w[1+(NLEN_XXX*BASEBITS_XXX+3)/4];
+    chunk *mt=work->scalar[0],*t=work->scalar[1];
+    ECP2_ZZZ *Q=&work->points[0],*W=&work->points[1],*C=&work->points[9];
+    sign8 *w=work->digits;
 
     if (ECP2_ZZZ_isinf(P)) return;
 
     /* precompute table */
 
-    ECP2_ZZZ_copy(&Q,P);
-    ECP2_ZZZ_dbl(&Q);
+    ECP2_ZZZ_copy(Q,P);
+    ECP2_ZZZ_dbl(Q);
     ECP2_ZZZ_copy(&W[0],P);
 
     for (i=1; i<8; i++)
     {
         ECP2_ZZZ_copy(&W[i],&W[i-1]);
-        ECP2_ZZZ_add(&W[i],&Q);
+        ECP2_ZZZ_add(&W[i],Q);
     }
 
     /* make exponent odd - add 2P if even, P if odd */
@@ -484,10 +506,10 @@ void ECP2_ZZZ_mul(ECP2_ZZZ *P,BIG_XXX e)
     BIG_XXX_inc(mt,1);
     BIG_XXX_norm(mt);
     BIG_XXX_cmove(t,mt,s);
-    ECP2_ZZZ_cmove(&Q,P,ns);
-    ECP2_ZZZ_copy(&C,&Q);
+    ECP2_ZZZ_cmove(Q,P,ns);
+    ECP2_ZZZ_copy(C,Q);
 
-    nb=1+(BIG_XXX_nbits(t)+3)/4;
+    nb=1+(BIG_XXX_nbits_workspace(t,work->scalar[2])+3)/4;
 
     /* convert exponent to signed 4-bit window */
     for (i=0; i<nb; i++)
@@ -502,16 +524,23 @@ void ECP2_ZZZ_mul(ECP2_ZZZ *P,BIG_XXX e)
     ECP2_ZZZ_copy(P,&W[(w[nb]-1)/2]);
     for (i=nb-1; i>=0; i--)
     {
-        ECP2_ZZZ_select(&Q,W,w[i]);
+        ECP2_ZZZ_select(Q,W,w[i]);
         ECP2_ZZZ_dbl(P);
         ECP2_ZZZ_dbl(P);
         ECP2_ZZZ_dbl(P);
         ECP2_ZZZ_dbl(P);
-        ECP2_ZZZ_add(P,&Q);
+        ECP2_ZZZ_add(P,Q);
     }
-    ECP2_ZZZ_sub(P,&C); /* apply correction */
+    ECP2_ZZZ_sub(P,C); /* apply correction */
     ECP2_ZZZ_affine(P);
 }
+
+void ECP2_ZZZ_mul(ECP2_ZZZ *P,BIG_XXX e)
+{
+    ECP2_ZZZ_mul_workspace work;
+    ECP2_ZZZ_mul_using(P,e,&work);
+}
+
 
 /* Calculates q.P using Frobenius constant X */
 /* SU= 96 */

@@ -8,6 +8,7 @@
 // FIPS202 implementation from PQClean
 #include "../pqclean/fips202.h"
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
 #include <stdalign.h>
 #ifdef ENABLE_CT_TESTING
@@ -43,7 +44,7 @@ static void encode(const unsigned char *m, unsigned char *menc, int mlen) {
 	}
 }
 
-static void compute_rhs(const mayo_params_t *p, uint64_t *vPv, const unsigned char *t, unsigned char *y){
+static void compute_rhs(const mayo_params_t *p, uint64_t *vPv, const unsigned char *t, unsigned char *y, uint64_t *temp){
 	#ifndef ENABLE_PARAMS_DYNAMIC
 	(void) p;
 	#endif
@@ -62,7 +63,7 @@ static void compute_rhs(const mayo_params_t *p, uint64_t *vPv, const unsigned ch
 		}
 	}
 
-	uint64_t temp[M_VEC_LIMBS_MAX] = {0};
+	memset(temp, 0, M_VEC_LIMBS_MAX * sizeof(*temp));
 	unsigned char *temp_bytes = (unsigned char *) temp;
 	for (int i = PARAM_k(p) - 1; i >= 0 ; i--) {
 		for (int j = i; j < PARAM_k(p); j++) {
@@ -154,7 +155,7 @@ static void transpose_16x16_nibbles(uint64_t *M){
 }
 
 #define MAYO_M_OVER_8 ((M_MAX + 7) / 8)
-static void compute_A(const mayo_params_t *p, uint64_t *VtL, unsigned char *A_out) {
+static void compute_A(const mayo_params_t *p, uint64_t *VtL, unsigned char *A_out, uint64_t *A) {
 	#ifndef ENABLE_PARAMS_DYNAMIC
 	(void) p;
 	#endif
@@ -162,7 +163,7 @@ static void compute_A(const mayo_params_t *p, uint64_t *VtL, unsigned char *A_ou
 	int bits_to_shift = 0;
 	int words_to_shift = 0;
 	const int m_vec_limbs = PARAM_m_vec_limbs(p);
-	uint64_t A[(((O_MAX*K_MAX+15)/16)*16)*MAYO_M_OVER_8] = {0};
+	memset(A, 0, (((O_MAX*K_MAX+15)/16)*16)*MAYO_M_OVER_8 * sizeof(*A));
 	size_t A_width = ((PARAM_o(p)*PARAM_k(p) + 15)/16)*16;
 	const uint64_t *Mi, *Mj;
 
@@ -293,7 +294,8 @@ static void eval_public_map(const mayo_params_t *p, const unsigned char *s, cons
 	// combine computing PS and SPS in a single step
 	m_calculate_PS_SPS(p, P1, P2, P3, s, SPS);
 	unsigned char zero[M_MAX] = {0};
-	compute_rhs(p, SPS, zero, eval);
+	uint64_t rhs[M_VEC_LIMBS_MAX];
+	compute_rhs(p, SPS, zero, eval, rhs);
 }
 
 // Public API
@@ -310,10 +312,9 @@ err:
 	return ret;
 }
 
-int mayo_expand_sk(const mayo_params_t *p, const unsigned char *csk,
-				   sk_t *sk) {
+static int mayo_expand_sk_workspace(const mayo_params_t *p, const unsigned char *csk,
+				   sk_t *sk, unsigned char *S, uint64_t *sponge) {
 	int ret = MAYO_OK;
-	unsigned char S[PK_SEED_BYTES_MAX + O_BYTES_MAX];
 	uint64_t *P = sk->p;
 	unsigned char *O = sk->O;
 
@@ -326,8 +327,8 @@ int mayo_expand_sk(const mayo_params_t *p, const unsigned char *csk,
 	const unsigned char *seed_sk = csk;
 	unsigned char *seed_pk = S;
 
-	shake256(S, param_pk_seed_bytes + param_O_bytes, seed_sk,
-			 param_sk_seed_bytes);
+	shake256_workspace(S, param_pk_seed_bytes + param_O_bytes, seed_sk,
+			   param_sk_seed_bytes, sponge);
 	decode(S + param_pk_seed_bytes, O, param_v * param_o);
 
 #ifdef ENABLE_CT_TESTING
@@ -359,23 +360,43 @@ int mayo_expand_sk(const mayo_params_t *p, const unsigned char *csk,
 	return ret;
 }
 
-int mayo_sign_signature_with_randomizer(const mayo_params_t *p, unsigned char *sig,
+int mayo_expand_sk(const mayo_params_t *p, const unsigned char *csk, sk_t *sk) {
+	unsigned char seed[PK_SEED_BYTES_MAX + O_BYTES_MAX];
+	uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)];
+	return mayo_expand_sk_workspace(p, csk, sk, seed, sponge);
+}
+
+
+struct mayo_sign_work {
+	alignas(32) sk_t sk;
+	unsigned char tenc[M_BYTES_MAX], t[M_MAX], y[M_MAX];
+	unsigned char salt[SALT_BYTES_MAX], V[K_MAX * V_BYTES_MAX + R_BYTES_MAX], Vdec[V_MAX * K_MAX];
+	alignas(32) unsigned char A[((M_MAX + 7) / 8 * 8) * (K_MAX * O_MAX + 1)];
+	unsigned char x[K_MAX * N_MAX], r[K_MAX * O_MAX + 1], s[K_MAX * N_MAX], Ox[V_MAX];
+	unsigned char tmp[DIGEST_BYTES_MAX + SALT_BYTES_MAX + SK_SEED_BYTES_MAX + 1];
+	unsigned char seed[PK_SEED_BYTES_MAX + O_BYTES_MAX];
+	uint64_t Mtmp[K_MAX * O_MAX * M_VEC_LIMBS_MAX], PV[V_MAX * K_MAX * M_VEC_LIMBS_MAX];
+	uint64_t A_matrix[(((O_MAX * K_MAX + 15) / 16) * 16) * MAYO_M_OVER_8], rhs[M_VEC_LIMBS_MAX];
+	uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)];
+	alignas(32) struct mayo_sample_workspace solver;
+};
+
+static void *mayo_workspace_align(void *workspace) {
+	return (void *)(((uintptr_t)workspace + 31u) & ~(uintptr_t)31u);
+}
+
+size_t mayo_sign_workspace_bytes(void) {
+	return sizeof(struct mayo_sign_work) + 31;
+}
+
+int mayo_sign_workspace(const mayo_params_t *p, unsigned char *sig,
 			  size_t *siglen, const unsigned char *m,
 			  size_t mlen, const unsigned char *csk,
-			  const unsigned char *randomizer) {
+			  const unsigned char *randomizer, void *workspace) {
 	int ret = MAYO_OK;
-	unsigned char tenc[M_BYTES_MAX], t[M_MAX]; // no secret data
-	unsigned char y[M_MAX];                    // secret data
-	unsigned char salt[SALT_BYTES_MAX];        // not secret data
-	unsigned char V[K_MAX * V_BYTES_MAX + R_BYTES_MAX], Vdec[V_MAX * K_MAX];                 // secret data
-	unsigned char A[((M_MAX+7)/8*8) * (K_MAX * O_MAX + 1)] = { 0 };   // secret data
-	unsigned char x[K_MAX * N_MAX];                       // not secret data
-	unsigned char r[K_MAX * O_MAX + 1] = { 0 };           // secret data
-	unsigned char s[K_MAX * N_MAX];                       // not secret data
+	struct mayo_sign_work *work = mayo_workspace_align(workspace);
 	const unsigned char *seed_sk;
-	alignas(32) sk_t sk;                    // secret data
-	unsigned char Ox[V_MAX];        // secret data
-	unsigned char tmp[DIGEST_BYTES_MAX + SALT_BYTES_MAX + SK_SEED_BYTES_MAX + 1];
+	memset(work, 0, sizeof *work);
 	unsigned char *ctrbyte;
 	unsigned char *vi;
 
@@ -393,7 +414,7 @@ int mayo_sign_signature_with_randomizer(const mayo_params_t *p, unsigned char *s
 	const int param_sk_seed_bytes = PARAM_sk_seed_bytes(p);
 	const int param_salt_bytes = PARAM_salt_bytes(p);
 
-	ret = mayo_expand_sk(p, csk, &sk);
+	ret = mayo_expand_sk_workspace(p, csk, &work->sk, work->seed, work->sponge);
 	if (ret != MAYO_OK) {
 		goto err;
 	}
@@ -402,11 +423,10 @@ int mayo_sign_signature_with_randomizer(const mayo_params_t *p, unsigned char *s
 
 
 	// hash message
-	shake256(tmp, param_digest_bytes, m, mlen);
+	shake256_workspace(work->tmp, param_digest_bytes, m, mlen, work->sponge);
 
-	uint64_t *P1 = sk.p;
+	uint64_t *P1 = work->sk.p;
 	uint64_t *L  = P1 + PARAM_P1_limbs(p);
-	uint64_t Mtmp[K_MAX * O_MAX * M_VEC_LIMBS_MAX] = {0};
 
 #ifdef TARGET_BIG_ENDIAN
 	for (int i = 0; i < PARAM_P1_limbs(p); ++i) {
@@ -419,12 +439,12 @@ int mayo_sign_signature_with_randomizer(const mayo_params_t *p, unsigned char *s
 
 	// choose the randomizer
 	if (randomizer) {
-		memcpy(tmp + param_digest_bytes, randomizer, param_salt_bytes);
+		memcpy(work->tmp + param_digest_bytes, randomizer, param_salt_bytes);
 	} else {
 	#if defined(PQM4) || defined(HAVE_RANDOMBYTES_NORETVAL)
-	randombytes(tmp + param_digest_bytes, param_salt_bytes);
+	randombytes(work->tmp + param_digest_bytes, param_salt_bytes);
 	#else
-	if (randombytes(tmp + param_digest_bytes, param_salt_bytes) != MAYO_OK) {
+	if (randombytes(work->tmp + param_digest_bytes, param_salt_bytes) != MAYO_OK) {
 		ret = MAYO_ERR;
 		goto err;
 	}
@@ -432,80 +452,89 @@ int mayo_sign_signature_with_randomizer(const mayo_params_t *p, unsigned char *s
 	}
 
 	// hashing to salt
-	memcpy(tmp + param_digest_bytes + param_salt_bytes, seed_sk,
+	memcpy(work->tmp + param_digest_bytes + param_salt_bytes, seed_sk,
 		   param_sk_seed_bytes);
-	shake256(salt, param_salt_bytes, tmp,
-			 param_digest_bytes + param_salt_bytes + param_sk_seed_bytes);
+	shake256_workspace(work->salt, param_salt_bytes, work->tmp,
+			 param_digest_bytes + param_salt_bytes + param_sk_seed_bytes, work->sponge);
 
 #ifdef ENABLE_CT_TESTING
-	VALGRIND_MAKE_MEM_DEFINED(salt, SALT_BYTES_MAX); // Salt is not secret
+	VALGRIND_MAKE_MEM_DEFINED(work->salt, SALT_BYTES_MAX); // Salt is not secret
 #endif
 
 	// hashing to t
-	memcpy(tmp + param_digest_bytes, salt, param_salt_bytes);
-	ctrbyte = tmp + param_digest_bytes + param_salt_bytes + param_sk_seed_bytes;
+	memcpy(work->tmp + param_digest_bytes, work->salt, param_salt_bytes);
+	ctrbyte = work->tmp + param_digest_bytes + param_salt_bytes + param_sk_seed_bytes;
 
-	shake256(tenc, param_m_bytes, tmp, param_digest_bytes + param_salt_bytes);
+	shake256_workspace(work->tenc, param_m_bytes, work->tmp, param_digest_bytes + param_salt_bytes, work->sponge);
 
-	decode(tenc, t, param_m); // may not be necessary
+	decode(work->tenc, work->t, param_m); // may not be necessary
 
+	bool solved = false;
 	for (int ctr = 0; ctr <= 255; ++ctr) {
 		*ctrbyte = (unsigned char)ctr;
 
-		shake256(V, param_k * param_v_bytes + param_r_bytes, tmp,
-				 param_digest_bytes + param_salt_bytes + param_sk_seed_bytes + 1);
+		shake256_workspace(work->V, param_k * param_v_bytes + param_r_bytes, work->tmp,
+				 param_digest_bytes + param_salt_bytes + param_sk_seed_bytes + 1, work->sponge);
 
 		// decode the v_i vectors
 		for (int i = 0; i <= param_k - 1; ++i) {
-			decode(V + i * param_v_bytes, Vdec + i * param_v, param_v);
+			decode(work->V + i * param_v_bytes, work->Vdec + i * param_v, param_v);
 		}
 
 		// compute M_i matrices and all v_i*P1*v_j
-		compute_M_and_VPV(p, Vdec, L, P1, Mtmp, (uint64_t*) A);
+		compute_M_and_VPV_workspace(p, work->Vdec, L, P1, work->Mtmp, (uint64_t *)work->A, work->PV);
 
-		compute_rhs(p, (uint64_t*) A, t, y);
-		compute_A(p, Mtmp, A);
+		compute_rhs(p, (uint64_t *)work->A, work->t, work->y, work->rhs);
+		compute_A(p, work->Mtmp, work->A, work->A_matrix);
 
 		for (int i = 0; i < param_m; i++)
 		{
-			A[(1+i)*(param_k*param_o + 1) - 1] = 0;
+			work->A[(1+i)*(param_k*param_o + 1) - 1] = 0;
 		}
 
-		decode(V + param_k * param_v_bytes, r,
+		decode(work->V + param_k * param_v_bytes, work->r,
 			   param_k *
 			   param_o);
 
-		if (sample_solution(p, A, y, r, x, param_k, param_o, param_m, param_A_cols)) {
+		if (sample_solution_workspace(p, work->A, work->y, work->r, work->x, param_k, param_o, param_m,
+					       param_A_cols, &work->solver)) {
+			solved = true;
 			break;
 		} else {
-			memset(Mtmp, 0, sizeof(Mtmp));
-			memset(A, 0, sizeof(A));
+			memset(work->Mtmp, 0, sizeof(work->Mtmp));
+			memset(work->A, 0, sizeof(work->A));
 		}
 	}
 
-	for (int i = 0; i <= param_k - 1; ++i) {
-		vi = Vdec + i * (param_n - param_o);
-		mat_mul(sk.O, x + i * param_o, Ox, param_o, param_n - param_o, 1);
-		mat_add(vi, Ox, s + i * param_n, param_n - param_o, 1);
-		memcpy(s + i * param_n + (param_n - param_o), x + i * param_o, param_o);
+	if(!solved) {
+		ret = MAYO_ERR;
+		goto err;
 	}
-	encode(s, sig, param_n * param_k);
 
-	memcpy(sig + param_sig_bytes - param_salt_bytes, salt, param_salt_bytes);
+	for (int i = 0; i <= param_k - 1; ++i) {
+		vi = work->Vdec + i * (param_n - param_o);
+		mat_mul(work->sk.O, work->x + i * param_o, work->Ox, param_o, param_n - param_o, 1);
+		mat_add(vi, work->Ox, work->s + i * param_n, param_n - param_o, 1);
+		memcpy(work->s + i * param_n + (param_n - param_o), work->x + i * param_o, param_o);
+	}
+	encode(work->s, sig, param_n * param_k);
+
+	memcpy(sig + param_sig_bytes - param_salt_bytes, work->salt, param_salt_bytes);
 	*siglen = param_sig_bytes;
 
 err:
-	mayo_secure_clear(V, sizeof(V));
-	mayo_secure_clear(Vdec, sizeof(Vdec));
-	mayo_secure_clear(A, sizeof(A));
-	mayo_secure_clear(r, sizeof(r));
-	mayo_secure_clear(sk.O, sizeof(sk.O));
-	mayo_secure_clear(&sk, sizeof(sk_t));
-	mayo_secure_clear(Ox, sizeof(Ox));
-	mayo_secure_clear(tmp, sizeof(tmp));
-	mayo_secure_clear(Mtmp, sizeof(Mtmp));
+	mayo_secure_clear(work, sizeof *work);
 	return ret;
 }
+
+int mayo_sign_signature_with_randomizer(const mayo_params_t *p, unsigned char *sig,
+			  size_t *siglen, const unsigned char *m,
+			  size_t mlen, const unsigned char *csk,
+			  const unsigned char *randomizer) {
+	struct mayo_sign_work work;
+	return mayo_sign_workspace(p, sig, siglen, m, mlen, csk, randomizer, &work);
+}
+
 
 int mayo_sign_signature(const mayo_params_t *p, unsigned char *sig,
 			  size_t *siglen, const unsigned char *m,
@@ -622,16 +651,26 @@ int mayo_keypair_compact(const mayo_params_t *p, unsigned char *cpk,
 //// ADDED FOR ZENROOM INTEGRATION
 
 // To derive the compact public key from the compact private key
-int mayo_derive_cpk(const mayo_params_t *p, unsigned char *cpk,
-						 const unsigned char *csk) {
+struct mayo_public_work {
+	alignas(32) unsigned char S[PK_SEED_BYTES_MAX + O_BYTES_MAX];
+	unsigned char O[V_MAX * O_MAX];
+	uint64_t P[P1_LIMBS_MAX + P2_LIMBS_MAX];
+	uint64_t P3[O_MAX * O_MAX * M_VEC_LIMBS_MAX], P3_upper[P3_LIMBS_MAX];
+	uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)];
+};
+
+size_t mayo_public_workspace_bytes(void) {
+	return sizeof(struct mayo_public_work) + 31;
+}
+
+int mayo_derive_cpk_workspace(const mayo_params_t *p, unsigned char *cpk,
+						 const unsigned char *csk, void *workspace) {
 	int ret = MAYO_OK;
 	const unsigned char *seed_sk = csk;
-	unsigned char S[PK_SEED_BYTES_MAX + O_BYTES_MAX];
-	uint64_t P[P1_LIMBS_MAX + P2_LIMBS_MAX];
-	uint64_t P3[O_MAX*O_MAX*M_VEC_LIMBS_MAX] = {0};
+	struct mayo_public_work *work = mayo_workspace_align(workspace);
+	memset(work->P3, 0, sizeof work->P3);
+	const unsigned char *seed_pk = work->S;
 
-	unsigned char *seed_pk;
-	unsigned char O[(V_MAX)*O_MAX];
 
 	const int m_vec_limbs = PARAM_m_vec_limbs(p);
 	const int param_m = PARAM_m(p);
@@ -643,41 +682,46 @@ int mayo_derive_cpk(const mayo_params_t *p, unsigned char *cpk,
 	const int param_pk_seed_bytes = PARAM_pk_seed_bytes(p);
 	const int param_sk_seed_bytes = PARAM_sk_seed_bytes(p);
 
-	uint64_t *P1 = P;
-	uint64_t *P2 = P + param_P1_limbs;
+	uint64_t *P1 = work->P;
+	uint64_t *P2 = work->P + param_P1_limbs;
 
 	// S ← shake256(seedsk, pk seed bytes + O bytes)
-	shake256(S, param_pk_seed_bytes + param_O_bytes, seed_sk,
-			 param_sk_seed_bytes);
+	shake256_workspace(work->S, param_pk_seed_bytes + param_O_bytes, seed_sk,
+			 param_sk_seed_bytes, work->sponge);
 	// seed_pk ← s[0 : pk_seed_bytes]
-	seed_pk = S;
 
 	// o ← Decode_o(s[pk_seed_bytes : pk_seed_bytes + o_bytes])
-	decode(S + param_pk_seed_bytes, O, param_v * param_o);
+	decode(work->S + param_pk_seed_bytes, work->O, param_v * param_o);
 
 #ifdef ENABLE_CT_TESTING
 	VALGRIND_MAKE_MEM_DEFINED(seed_pk, param_pk_seed_bytes);
 #endif
 
-	expand_P1_P2(p, P, seed_pk);
+	expand_P1_P2(p, work->P, seed_pk);
 
 	// compute P3 (modifies P2 in the process)
-	compute_P3(p, P1, P2, O, P3);
+	compute_P3(p, P1, P2, work->O, work->P3);
 
 	// store seed_pk in cpk
 	memcpy(cpk, seed_pk, param_pk_seed_bytes);
 
-	uint64_t P3_upper[P3_LIMBS_MAX];
 
 	// compute Upper(P3) and store in cpk
-	m_upper(p, P3, P3_upper, param_o);
-	pack_m_vecs(P3_upper, cpk + param_pk_seed_bytes, param_P3_limbs/m_vec_limbs, param_m);
+	m_upper(p, work->P3, work->P3_upper, param_o);
+	pack_m_vecs(work->P3_upper, cpk + param_pk_seed_bytes, param_P3_limbs/m_vec_limbs, param_m);
 
-	mayo_secure_clear(O, sizeof(O));
+	mayo_secure_clear(work->O, sizeof(work->O));
 	mayo_secure_clear(P2, PARAM_P2_limbs(p)*sizeof(uint64_t));
-	mayo_secure_clear(P3, sizeof(P3));
+	mayo_secure_clear(work->P3, sizeof(work->P3));
 	return ret;
 }
+
+int mayo_derive_cpk(const mayo_params_t *p, unsigned char *cpk,
+						 const unsigned char *csk) {
+	struct mayo_public_work work;
+	return mayo_derive_cpk_workspace(p, cpk, csk, &work);
+}
+
 
 ////
 

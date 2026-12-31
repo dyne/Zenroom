@@ -25,6 +25,8 @@ void PQCLEAN_DILITHIUM2_CLEAN_polyvecl_pointwise_poly_montgomery(polyvecl *r, co
 void PQCLEAN_DILITHIUM2_CLEAN_polyvecl_pointwise_acc_montgomery(poly *w,
         const polyvecl *u,
         const polyvecl *v);
+void PQCLEAN_DILITHIUM2_CLEAN_polyvecl_pointwise_acc_workspace(poly *w,
+        const polyvecl *u, const polyvecl *v, poly *work);
 
 
 int PQCLEAN_DILITHIUM2_CLEAN_polyvecl_chknorm(const polyvecl *v, int32_t B);

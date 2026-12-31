@@ -22,6 +22,7 @@ under the License.
 
 /* FP2 elements are of the form a+ib, where i is sqrt(-1) */
 
+#include "operation_scratch.h"
 #include "fp2_YYY.h"
 
 /* test x==0 ? */
@@ -43,9 +44,10 @@ void FP2_YYY_cmove(FP2_YYY *f,FP2_YYY *g,int d)
 /* SU= 48 */
 int FP2_YYY_isunity(FP2_YYY *x)
 {
-    FP_YYY one;
-    FP_YYY_one(&one);
-    if (FP_YYY_equals(&(x->a),&one) && FP_YYY_iszilch(&(x->b))) return 1;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP_YYY, one);
+    FP_YYY_one(one);
+    if (FP_YYY_equals(&(x->a),one) && FP_YYY_iszilch(&(x->b))) return 1;
     return 0;
 }
 
@@ -119,22 +121,25 @@ void FP2_YYY_zero(FP2_YYY *w)
 /* SU= 48 */
 void FP2_YYY_one(FP2_YYY *w)
 {
-    FP_YYY one;
-    FP_YYY_one(&one);
-    FP2_YYY_from_FP(w,&one);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP_YYY, one);
+    FP_YYY_one(one);
+    FP2_YYY_from_FP(w,one);
 }
 
 /* Set w=-x */
 /* SU= 88 */
 void FP2_YYY_neg(FP2_YYY *w,FP2_YYY *x)
 {
+    AMCL_SCRATCH_FRAME;
     /* Just one neg! */
-    FP_YYY m,t;
-    FP_YYY_add(&m,&(x->a),&(x->b));
-    FP_YYY_neg(&m,&m);
-    FP_YYY_add(&t,&m,&(x->b));
-    FP_YYY_add(&(w->b),&m,&(x->a));
-    FP_YYY_copy(&(w->a),&t);
+    AMCL_SCRATCH_TEMP(FP_YYY, m);
+    AMCL_SCRATCH_TEMP(FP_YYY, t);
+    FP_YYY_add(m,&(x->a),&(x->b));
+    FP_YYY_neg(m,m);
+    FP_YYY_add(t,m,&(x->b));
+    FP_YYY_add(&(w->b),m,&(x->a));
+    FP_YYY_copy(&(w->a),t);
 
 }
 
@@ -159,9 +164,10 @@ void FP2_YYY_add(FP2_YYY *w,FP2_YYY *x,FP2_YYY *y)
 /* Input y MUST be normed */
 void FP2_YYY_sub(FP2_YYY *w,FP2_YYY *x,FP2_YYY *y)
 {
-    FP2_YYY m;
-    FP2_YYY_neg(&m,y);
-    FP2_YYY_add(w,x,&m);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP2_YYY, m);
+    FP2_YYY_neg(m,y);
+    FP2_YYY_add(w,x,m);
 }
 
 /* Set w=s*x, where s is FP */
@@ -184,21 +190,24 @@ void FP2_YYY_imul(FP2_YYY *w,FP2_YYY *x,int s)
 /* SU= 128 */
 void FP2_YYY_sqr(FP2_YYY *w,FP2_YYY *x)
 {
-    FP_YYY w1,w3,mb;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP_YYY, w1);
+    AMCL_SCRATCH_TEMP(FP_YYY, w3);
+    AMCL_SCRATCH_TEMP(FP_YYY, mb);
 
-    FP_YYY_add(&w1,&(x->a),&(x->b));
-    FP_YYY_neg(&mb,&(x->b));
+    FP_YYY_add(w1,&(x->a),&(x->b));
+    FP_YYY_neg(mb,&(x->b));
 
-    FP_YYY_add(&w3,&(x->a),&(x->a));
-    FP_YYY_norm(&w3);
-    FP_YYY_mul(&(w->b),&w3,&(x->b));
+    FP_YYY_add(w3,&(x->a),&(x->a));
+    FP_YYY_norm(w3);
+    FP_YYY_mul(&(w->b),w3,&(x->b));
 
-    FP_YYY_add(&(w->a),&(x->a),&mb);
+    FP_YYY_add(&(w->a),&(x->a),mb);
 
-    FP_YYY_norm(&w1);
+    FP_YYY_norm(w1);
     FP_YYY_norm(&(w->a));
 
-    FP_YYY_mul(&(w->a),&w1,&(w->a));     /* w->a#2 w->a=1 w1&w2=6 w1*w2=2 */
+    FP_YYY_mul(&(w->a),w1,&(w->a));     /* w->a#2 w->a=1 w1&w2=6 w1*w2=2 */
 }
 
 /* Set w=x*y */
@@ -206,11 +215,18 @@ void FP2_YYY_sqr(FP2_YYY *w,FP2_YYY *x)
 /* Now uses Lazy reduction */
 void FP2_YYY_mul(FP2_YYY *w,FP2_YYY *x,FP2_YYY *y)
 {
-    DBIG_XXX A,B,E,F,pR;
-    BIG_XXX C,D,p;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(DBIG_XXX, A);
+    AMCL_SCRATCH_TEMP(DBIG_XXX, B);
+    AMCL_SCRATCH_TEMP(DBIG_XXX, E);
+    AMCL_SCRATCH_TEMP(DBIG_XXX, F);
+    AMCL_SCRATCH_TEMP(DBIG_XXX, pR);
+    AMCL_SCRATCH_TEMP(BIG_XXX, C);
+    AMCL_SCRATCH_TEMP(BIG_XXX, D);
+    AMCL_SCRATCH_TEMP(BIG_XXX, p);
 
-    BIG_XXX_rcopy(p,Modulus_YYY);
-    BIG_XXX_dsucopy(pR,p);
+    BIG_XXX_rcopy((*p),Modulus_YYY);
+    BIG_XXX_dsucopy((*pR),(*p));
 
 // reduce excesses of a and b as required (so product < pR)
 
@@ -223,26 +239,26 @@ void FP2_YYY_mul(FP2_YYY *w,FP2_YYY *x,FP2_YYY *y)
         if (x->b.XES>1) FP_YYY_reduce(&(x->b));
     }
 
-    BIG_XXX_mul(A,x->a.g,y->a.g);
-    BIG_XXX_mul(B,x->b.g,y->b.g);
+    BIG_XXX_mul((*A),x->a.g,y->a.g);
+    BIG_XXX_mul((*B),x->b.g,y->b.g);
 
-    BIG_XXX_add(C,x->a.g,x->b.g);
-    BIG_XXX_norm(C);
-    BIG_XXX_add(D,y->a.g,y->b.g);
-    BIG_XXX_norm(D);
+    BIG_XXX_add((*C),x->a.g,x->b.g);
+    BIG_XXX_norm((*C));
+    BIG_XXX_add((*D),y->a.g,y->b.g);
+    BIG_XXX_norm((*D));
 
-    BIG_XXX_mul(E,C,D);
-    BIG_XXX_dadd(F,A,B);
-    BIG_XXX_dsub(B,pR,B); //
+    BIG_XXX_mul((*E),(*C),(*D));
+    BIG_XXX_dadd((*F),(*A),(*B));
+    BIG_XXX_dsub((*B),(*pR),(*B)); //
 
-    BIG_XXX_dadd(A,A,B);    // A<pR? Not necessarily, but <2pR
-    BIG_XXX_dsub(E,E,F);    // E<pR ? Yes
+    BIG_XXX_dadd((*A),(*A),(*B));    // A<pR? Not necessarily, but <2pR
+    BIG_XXX_dsub((*E),(*E),(*F));    // E<pR ? Yes
 
-    BIG_XXX_dnorm(A);
-    FP_YYY_mod(w->a.g,A);
+    BIG_XXX_dnorm((*A));
+    FP_YYY_mod(w->a.g,(*A));
     w->a.XES=3;// may drift above 2p...
-    BIG_XXX_dnorm(E);
-    FP_YYY_mod(w->b.g,E);
+    BIG_XXX_dnorm((*E));
+    FP_YYY_mod(w->b.g,(*E));
     w->b.XES=2;
 
 }
@@ -279,19 +295,21 @@ void FP2_YYY_rawoutput(FP2_YYY *w)
 /* SU= 128 */
 void FP2_YYY_inv(FP2_YYY *w,FP2_YYY *x)
 {
-    FP_YYY w1,w2;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP_YYY, w1);
+    AMCL_SCRATCH_TEMP(FP_YYY, w2);
 
     FP2_YYY_norm(x);
-    FP_YYY_sqr(&w1,&(x->a));
-    FP_YYY_sqr(&w2,&(x->b));
-    FP_YYY_add(&w1,&w1,&w2);
+    FP_YYY_sqr(w1,&(x->a));
+    FP_YYY_sqr(w2,&(x->b));
+    FP_YYY_add(w1,w1,w2);
 
-    FP_YYY_inv(&w1,&w1);
+    FP_YYY_inv(w1,w1);
 
-    FP_YYY_mul(&(w->a),&(x->a),&w1);
-    FP_YYY_neg(&w1,&w1);
-    FP_YYY_norm(&w1);
-    FP_YYY_mul(&(w->b),&(x->b),&w1);
+    FP_YYY_mul(&(w->a),&(x->a),w1);
+    FP_YYY_neg(w1,w1);
+    FP_YYY_norm(w1);
+    FP_YYY_mul(&(w->b),&(x->b),w1);
 }
 
 
@@ -309,15 +327,16 @@ void FP2_YYY_div2(FP2_YYY *w,FP2_YYY *x)
 /* Input MUST be normed */
 void FP2_YYY_mul_ip(FP2_YYY *w)
 {
-    FP_YYY z;
-    FP2_YYY t;
-    FP2_YYY_copy(&t,w);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP_YYY, z);
+    AMCL_SCRATCH_TEMP(FP2_YYY, t);
+    FP2_YYY_copy(t,w);
 
-    FP_YYY_copy(&z,&(w->a));
+    FP_YYY_copy(z,&(w->a));
     FP_YYY_neg(&(w->a),&(w->b));
-    FP_YYY_copy(&(w->b),&z);
+    FP_YYY_copy(&(w->b),z);
 
-    FP2_YYY_add(w,&t,w);
+    FP2_YYY_add(w,t,w);
 //    Output NOT normed, so use with care
 }
 

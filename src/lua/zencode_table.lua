@@ -139,6 +139,7 @@ local function _when_remove_array(ele, from)
 end
 
 When("remove '' from ''", function(ele,from)
+    if from == "keyring" then return ZEN.keyring_retire(WHO and uscore(WHO), ele) end
     local codec = CODEC[from]
     zencode_assert(codec, "No codec registration for target: "..from)
     if codec.zentype == 'd'

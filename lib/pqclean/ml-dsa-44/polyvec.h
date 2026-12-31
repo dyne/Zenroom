@@ -30,6 +30,8 @@ void polyvecl_invntt_tomont(polyvecl *v);
 void polyvecl_pointwise_poly_montgomery(polyvecl *r, const poly *a, const polyvecl *v);
 #define polyvecl_pointwise_acc_montgomery \
         DILITHIUM_NAMESPACE(polyvecl_pointwise_acc_montgomery)
+#define polyvecl_pointwise_acc_workspace DILITHIUM_NAMESPACE(polyvecl_pointwise_acc_workspace)
+void polyvecl_pointwise_acc_workspace(poly *w, const polyvecl *u, const polyvecl *v, poly *work);
 void polyvecl_pointwise_acc_montgomery(poly *w,
                                        const polyvecl *u,
                                        const polyvecl *v);

@@ -20,6 +20,7 @@
 /* AMCL basic functions for BIG type */
 /* SU=m, SU is Stack Usage */
 
+#include "operation_scratch.h"
 #include "big_XXX.h"
 
 /* test a=0? */
@@ -138,17 +139,23 @@ void BIG_XXX_dcmove(DBIG_XXX f,DBIG_XXX g,int d)
 
 /* convert BIG to/from bytes */
 /* SU= 64 */
-void BIG_XXX_toBytes(char *b,BIG_XXX a)
+void BIG_XXX_toBytes_consume(char *b,BIG_XXX a)
 {
     int i;
-    BIG_XXX c;
-    BIG_XXX_copy(c,a);
-    BIG_XXX_norm(c);
+    BIG_XXX_norm(a);
     for (i=MODBYTES_XXX-1; i>=0; i--)
     {
-        b[i]=c[0]&0xff;
-        BIG_XXX_fshr(c,8);
+        b[i]=a[0]&0xff;
+        BIG_XXX_fshr(a,8);
     }
+}
+
+void BIG_XXX_toBytes(char *b,BIG_XXX a)
+{
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, c);
+    BIG_XXX_copy((*c),a);
+    BIG_XXX_toBytes_consume(b,(*c));
 }
 
 /* SU= 16 */
@@ -539,13 +546,13 @@ void BIG_XXX_smul(BIG_XXX c,BIG_XXX a,BIG_XXX b)
 
 /* Set c=a*b */
 /* SU= 72 */
-void BIG_XXX_mul(DBIG_XXX c,BIG_XXX a,BIG_XXX b)
+void BIG_XXX_mul_workspace(DBIG_XXX c,BIG_XXX a,BIG_XXX b,BIG_XXX_product_workspace *work)
 {
     int i;
+    (void)work;
 #ifdef dchunk
     dchunk t,co;
     dchunk s;
-    dchunk d[NLEN_XXX];
     int k;
 #endif
 
@@ -564,6 +571,7 @@ void BIG_XXX_mul(DBIG_XXX c,BIG_XXX a,BIG_XXX b)
     /* Insert output of faster.c here */
 
 #else
+    dchunk *d=work->terms;
     for (i=0; i<NLEN_XXX; i++)
         d[i]=(dchunk)a[i]*b[i];
 
@@ -611,6 +619,12 @@ void BIG_XXX_mul(DBIG_XXX c,BIG_XXX a,BIG_XXX b)
     c[DMPV_XXX]=1;
     c[DMNV_XXX]=0;
 #endif
+}
+
+void BIG_XXX_mul(DBIG_XXX c,BIG_XXX a,BIG_XXX b)
+{
+    BIG_XXX_product_workspace work;
+    BIG_XXX_mul_workspace(c,a,b,&work);
 }
 
 /* Set c=a*a */
@@ -751,7 +765,8 @@ void BIG_XXX_monty(BIG_XXX a,BIG_XXX md,chunk MC,DBIG_XXX d)
 #else
 
     t=d[0];
-    v[0]=((chunk)t*MC)&BMASK_XXX;
+    /* Keep the masked product in unsigned arithmetic. */
+    v[0]=((unsign64)t*(unsign64)MC)&BMASK_XXX;
     t+=(dchunk)v[0]*md[0];
     c=(t>>BASEBITS_XXX)+d[1];
     s=0;
@@ -760,7 +775,7 @@ void BIG_XXX_monty(BIG_XXX a,BIG_XXX md,chunk MC,DBIG_XXX d)
     {
         t=c+s+(dchunk)v[0]*md[k];
         for (i=k-1; i>k/2; i--) t+=(dchunk)(v[k-i]-v[i])*(md[i]-md[k-i]);
-        v[k]=((chunk)t*MC)&BMASK_XXX;
+        v[k]=((unsign64)t*(unsign64)MC)&BMASK_XXX;
         t+=(dchunk)v[k]*md[0];
         c=(t>>BASEBITS_XXX)+d[k+1];
         dd[k]=(dchunk)v[k]*md[k];
@@ -785,11 +800,11 @@ void BIG_XXX_monty(BIG_XXX a,BIG_XXX md,chunk MC,DBIG_XXX d)
     chunk m,carry;
     for (i=0; i<NLEN_XXX; i++)
     {
-        if (MC==-1) m=(-d[i])&BMASK_XXX;
+        if (MC==-1) m=(-(unsign64)d[i])&BMASK_XXX;
         else
         {
             if (MC==1) m=d[i];
-            else m=(MC*d[i])&BMASK_XXX;
+            else m=((unsign64)MC*(unsign64)d[i])&BMASK_XXX;
         }
         carry=0;
         for (j=0; j<NLEN_XXX; j++)
@@ -816,12 +831,12 @@ void BIG_XXX_shl(BIG_XXX a,int k)
     int n=k%BASEBITS_XXX;
     int m=k/BASEBITS_XXX;
 
-    a[NLEN_XXX-1]=((a[NLEN_XXX-1-m]<<n));
+    a[NLEN_XXX-1]=(chunk)((unsign64)a[NLEN_XXX-1-m]<<n);
     if (NLEN_XXX>=m+2) a[NLEN_XXX-1]|=(a[NLEN_XXX-m-2]>>(BASEBITS_XXX-n));
 
     for (i=NLEN_XXX-2; i>m; i--)
-        a[i]=((a[i-m]<<n)&BMASK_XXX)|(a[i-m-1]>>(BASEBITS_XXX-n));
-    a[m]=(a[0]<<n)&BMASK_XXX;
+        a[i]=(((unsign64)a[i-m]<<n)&BMASK_XXX)|(a[i-m-1]>>(BASEBITS_XXX-n));
+    a[m]=((unsign64)a[0]<<n)&BMASK_XXX;
     for (i=0; i<m; i++) a[i]=0;
 
 }
@@ -833,10 +848,10 @@ int BIG_XXX_fshl(BIG_XXX a,int n)
 {
     int i;
 
-    a[NLEN_XXX-1]=((a[NLEN_XXX-1]<<n))|(a[NLEN_XXX-2]>>(BASEBITS_XXX-n)); /* top word not masked */
+    a[NLEN_XXX-1]=(chunk)((unsign64)a[NLEN_XXX-1]<<n)|(a[NLEN_XXX-2]>>(BASEBITS_XXX-n)); /* top word not masked */
     for (i=NLEN_XXX-2; i>0; i--)
-        a[i]=((a[i]<<n)&BMASK_XXX)|(a[i-1]>>(BASEBITS_XXX-n));
-    a[0]=(a[0]<<n)&BMASK_XXX;
+        a[i]=(((unsign64)a[i]<<n)&BMASK_XXX)|(a[i-1]>>(BASEBITS_XXX-n));
+    a[0]=((unsign64)a[0]<<n)&BMASK_XXX;
 
     return (int)(a[NLEN_XXX-1]>>((8*MODBYTES_XXX)%BASEBITS_XXX)); /* return excess - only used in ff.c */
 }
@@ -849,11 +864,11 @@ void BIG_XXX_dshl(DBIG_XXX a,int k)
     int n=k%BASEBITS_XXX;
     int m=k/BASEBITS_XXX;
 
-    a[DNLEN_XXX-1]=((a[DNLEN_XXX-1-m]<<n))|(a[DNLEN_XXX-m-2]>>(BASEBITS_XXX-n));
+    a[DNLEN_XXX-1]=(chunk)((unsign64)a[DNLEN_XXX-1-m]<<n)|(a[DNLEN_XXX-m-2]>>(BASEBITS_XXX-n));
 
     for (i=DNLEN_XXX-2; i>m; i--)
-        a[i]=((a[i-m]<<n)&BMASK_XXX)|(a[i-m-1]>>(BASEBITS_XXX-n));
-    a[m]=(a[0]<<n)&BMASK_XXX;
+        a[i]=(((unsign64)a[i-m]<<n)&BMASK_XXX)|(a[i-m-1]>>(BASEBITS_XXX-n));
+    a[m]=((unsign64)a[0]<<n)&BMASK_XXX;
     for (i=0; i<m; i++) a[i]=0;
 
 }
@@ -867,7 +882,7 @@ void BIG_XXX_shr(BIG_XXX a,int k)
     int n=k%BASEBITS_XXX;
     int m=k/BASEBITS_XXX;
     for (i=0; i<NLEN_XXX-m-1; i++)
-        a[i]=(a[m+i]>>n)|((a[m+i+1]<<(BASEBITS_XXX-n))&BMASK_XXX);
+        a[i]=(a[m+i]>>n)|(((unsign64)a[m+i+1]<<(BASEBITS_XXX-n))&BMASK_XXX);
     if (NLEN_XXX>m)  a[NLEN_XXX-m-1]=a[NLEN_XXX-1]>>n;
     for (i=NLEN_XXX-m; i<NLEN_XXX; i++) a[i]=0;
 
@@ -878,14 +893,14 @@ int BIG_XXX_ssn(BIG_XXX r,BIG_XXX a,BIG_XXX m)
 {
     int i,n=NLEN_XXX-1;
     chunk carry;
-    m[0]=(m[0]>>1)|((m[1]<<(BASEBITS_XXX-1))&BMASK_XXX);
+    m[0]=(m[0]>>1)|(((unsign64)m[1]<<(BASEBITS_XXX-1))&BMASK_XXX);
     r[0]=a[0]-m[0];
     carry=r[0]>>BASEBITS_XXX;
     r[0]&=BMASK_XXX;
 
     for (i=1; i<n; i++)
     {
-        m[i]=(m[i]>>1)|((m[i+1]<<(BASEBITS_XXX-1))&BMASK_XXX);
+        m[i]=(m[i]>>1)|(((unsign64)m[i+1]<<(BASEBITS_XXX-1))&BMASK_XXX);
         r[i]=a[i]-m[i]+carry;
         carry=r[i]>>BASEBITS_XXX;
         r[i]&=BMASK_XXX;
@@ -908,7 +923,7 @@ int BIG_XXX_fshr(BIG_XXX a,int k)
     int i;
     chunk r=a[0]&(((chunk)1<<k)-1); /* shifted out part */
     for (i=0; i<NLEN_XXX-1; i++)
-        a[i]=(a[i]>>k)|((a[i+1]<<(BASEBITS_XXX-k))&BMASK_XXX);
+        a[i]=(a[i]>>k)|(((unsign64)a[i+1]<<(BASEBITS_XXX-k))&BMASK_XXX);
     a[NLEN_XXX-1]=a[NLEN_XXX-1]>>k;
     return (int)r;
 }
@@ -921,7 +936,7 @@ void BIG_XXX_dshr(DBIG_XXX a,int k)
     int n=k%BASEBITS_XXX;
     int m=k/BASEBITS_XXX;
     for (i=0; i<DNLEN_XXX-m-1; i++)
-        a[i]=(a[m+i]>>n)|((a[m+i+1]<<(BASEBITS_XXX-n))&BMASK_XXX);
+        a[i]=(a[m+i]>>n)|(((unsign64)a[m+i+1]<<(BASEBITS_XXX-n))&BMASK_XXX);
     a[DNLEN_XXX-m-1]=a[DNLEN_XXX-1]>>n;
     for (i=DNLEN_XXX-m; i<DNLEN_XXX; i++ ) a[i]=0;
 }
@@ -953,11 +968,11 @@ chunk BIG_XXX_split(BIG_XXX t,BIG_XXX b,DBIG_XXX d,int n)
 
     if (t!=b)
     {
-        carry=(d[DNLEN_XXX-1]<<(BASEBITS_XXX-m));
+        carry=(chunk)((unsign64)d[DNLEN_XXX-1]<<(BASEBITS_XXX-m));
         for (i=DNLEN_XXX-2; i>=NLEN_XXX-1; i--)
         {
             nw=(d[i]>>m)|carry;
-            carry=(d[i]<<(BASEBITS_XXX-m))&BMASK_XXX;
+            carry=((unsign64)d[i]<<(BASEBITS_XXX-m))&BMASK_XXX;
             t[i-NLEN_XXX+1]=nw;
         }
     }
@@ -1037,10 +1052,9 @@ int BIG_XXX_dcomp(DBIG_XXX a,DBIG_XXX b)
 
 /* return number of bits in a */
 /* SU= 8 */
-int BIG_XXX_nbits(BIG_XXX a)
+int BIG_XXX_nbits_workspace(BIG_XXX a,BIG_XXX t)
 {
     int bts,k=NLEN_XXX-1;
-    BIG_XXX t;
     chunk c;
     BIG_XXX_copy(t,a);
     BIG_XXX_norm(t);
@@ -1054,6 +1068,13 @@ int BIG_XXX_nbits(BIG_XXX a)
         bts++;
     }
     return bts;
+}
+
+int BIG_XXX_nbits(BIG_XXX a)
+{
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, t);
+    return BIG_XXX_nbits_workspace(a,(*t));
 }
 
 /* SU= 8, Calculate number of bits in a DBIG - output normalised */
@@ -1079,11 +1100,10 @@ int BIG_XXX_dnbits(DBIG_XXX a)
 
 /* Set b=b mod c */
 /* SU= 16 */
-void BIG_XXX_mod(BIG_XXX b,BIG_XXX c1)
+void BIG_XXX_mod_workspace(BIG_XXX b,BIG_XXX c1,BIG_XXX work[2])
 {
     int k=0;
-    BIG_XXX r; /**/
-    BIG_XXX c;
+    chunk *r=work[0],*c=work[1];
     BIG_XXX_copy(c,c1);
 
     BIG_XXX_norm(b);
@@ -1108,12 +1128,20 @@ void BIG_XXX_mod(BIG_XXX b,BIG_XXX c1)
     }
 }
 
+void BIG_XXX_mod(BIG_XXX b,BIG_XXX c)
+{
+    AMCL_SCRATCH_FRAME;
+    typedef BIG_XXX scratch_work_array[2];
+    AMCL_SCRATCH_TEMP(scratch_work_array, work);
+    BIG_XXX_mod_workspace(b,c,(*work));
+}
+
+
 /* Set a=b mod c, b is destroyed. Slow but rarely used. */
 /* SU= 96 */
-void BIG_XXX_dmod(BIG_XXX a,DBIG_XXX b,BIG_XXX c)
+void BIG_XXX_dmod_workspace(BIG_XXX a,DBIG_XXX b,BIG_XXX c,DBIG_XXX m,DBIG_XXX r)
 {
     int k=0;
-    DBIG_XXX m,r;
     BIG_XXX_dnorm(b);
     BIG_XXX_dscopy(m,c);
 
@@ -1141,6 +1169,12 @@ void BIG_XXX_dmod(BIG_XXX a,DBIG_XXX b,BIG_XXX c)
         k--;
     }
     BIG_XXX_sdcopy(a,b);
+}
+
+void BIG_XXX_dmod(BIG_XXX a,DBIG_XXX b,BIG_XXX c)
+{
+    DBIG_XXX m,r;
+    BIG_XXX_dmod_workspace(a,b,c,m,r);
 }
 
 /* Set a=b/c,  b is destroyed. Slow but rarely used. */
@@ -1271,10 +1305,10 @@ void BIG_XXX_random(BIG_XXX m,csprng *rng)
 
 /* get random BIG from rng, modulo q. Done one bit at a time, so its portable */
 
-void BIG_XXX_randomnum(BIG_XXX m,BIG_XXX q,csprng *rng)
+void BIG_XXX_randomnum_workspace(BIG_XXX m,BIG_XXX q,csprng *rng,DBIG_XXX work[3])
 {
     int i,b,j=0,r=0;
-    DBIG_XXX d;
+    chunk *d=work[0];
     BIG_XXX_dzero(d);
     /* generate random DBIG */
     for (i=0; i<2*BIG_XXX_nbits(q); i++)
@@ -1288,27 +1322,40 @@ void BIG_XXX_randomnum(BIG_XXX m,BIG_XXX q,csprng *rng)
         j&=7;
     }
     /* reduce modulo a BIG. Removes bias */
-    BIG_XXX_dmod(m,d,q);
+    BIG_XXX_dmod_workspace(m,d,q,work[1],work[2]);
 #ifdef DEBUG_NORM
     m[MPV_XXX]=1;
     m[MNV_XXX]=0;
 #endif
 }
 
+void BIG_XXX_randomnum(BIG_XXX m,BIG_XXX q,csprng *rng)
+{
+    DBIG_XXX work[3];
+    BIG_XXX_randomnum_workspace(m,q,rng,work);
+}
+
 /* Set r=a*b mod m */
 /* SU= 96 */
-void BIG_XXX_modmul(BIG_XXX r,BIG_XXX a1,BIG_XXX b1,BIG_XXX m)
+void BIG_XXX_modmul_workspace(BIG_XXX r,BIG_XXX a1,BIG_XXX b1,BIG_XXX m,BIG_XXX work[4],DBIG_XXX reduce[3])
 {
-    DBIG_XXX d;
-    BIG_XXX a,b;
+    chunk *a=work[0],*b=work[1];
     BIG_XXX_copy(a,a1);
     BIG_XXX_copy(b,b1);
-    BIG_XXX_mod(a,m);
-    BIG_XXX_mod(b,m);
+    BIG_XXX_mod_workspace(a,m,work+2);
+    BIG_XXX_mod_workspace(b,m,work+2);
 
-    BIG_XXX_mul(d,a,b);
-    BIG_XXX_dmod(r,d,m);
+    BIG_XXX_mul(reduce[0],a,b);
+    BIG_XXX_dmod_workspace(r,reduce[0],m,reduce[1],reduce[2]);
 }
+
+void BIG_XXX_modmul(BIG_XXX r,BIG_XXX a,BIG_XXX b,BIG_XXX m)
+{
+    BIG_XXX work[4];
+    DBIG_XXX reduce[3];
+    BIG_XXX_modmul_workspace(r,a,b,m,work,reduce);
+}
+
 
 /* Set a=a*a mod m */
 /* SU= 88 */
@@ -1429,10 +1476,10 @@ static int invmod256(int a)
 }
 
 /* a=1/a mod 2^BIGBITS. This is very fast! */
-void BIG_XXX_invmod2m(BIG_XXX a)
+void BIG_XXX_invmod2m_workspace(BIG_XXX a,BIG_XXX work[4])
 {
     int i;
-    BIG_XXX U,t1,b,c;
+    chunk *U=work[0],*t1=work[1],*b=work[2],*c=work[3];
     BIG_XXX_zero(U);
     BIG_XXX_inc(U,invmod256(BIG_XXX_lastbits(a,8)));
     for (i=8; i<BIGBITS_XXX; i<<=1)
@@ -1471,12 +1518,18 @@ void BIG_XXX_invmod2m(BIG_XXX a)
     BIG_XXX_mod2m(a,BIGBITS_XXX);
 }
 
+void BIG_XXX_invmod2m(BIG_XXX a)
+{
+    BIG_XXX work[4];
+    BIG_XXX_invmod2m_workspace(a,work);
+}
+
 /* Set r=1/a mod p. Binary method */
 /* SU= 240 */
-void BIG_XXX_invmodp(BIG_XXX r,BIG_XXX a,BIG_XXX p)
+void BIG_XXX_invmodp_workspace(BIG_XXX r,BIG_XXX a,BIG_XXX p,BIG_XXX work[6])
 {
-    BIG_XXX u,v,x1,x2,t,one;
-    BIG_XXX_mod(a,p);
+    chunk *u=work[0],*v=work[1],*x1=work[2],*x2=work[3],*t=work[4],*one=work[5];
+    BIG_XXX_mod_workspace(a,p,work);
     BIG_XXX_copy(u,a);
     BIG_XXX_copy(v,p);
     BIG_XXX_one(one);
@@ -1535,6 +1588,13 @@ void BIG_XXX_invmodp(BIG_XXX r,BIG_XXX a,BIG_XXX p)
     else
         BIG_XXX_copy(r,x2);
 }
+
+void BIG_XXX_invmodp(BIG_XXX r,BIG_XXX a,BIG_XXX p)
+{
+    BIG_XXX work[6];
+    BIG_XXX_invmodp_workspace(r,a,p,work);
+}
+
 
 /* set x = x mod 2^m */
 void BIG_XXX_mod2m(BIG_XXX x,int m)

@@ -156,7 +156,7 @@ function PVSS.keygen()
 end
 
 function PVSS.sk2pk(generators, sk)
-    return generators.G*sk
+    return ECP.guarded_multiply(generators.G, sk) or generators.G * sk
 end
 
 -- polynomial evaluation using Horner's rule.
@@ -247,6 +247,11 @@ function PVSS.decrypt_share(generators, x, y, issuer_shares, det_chall)
         end
     end
     local Y = issuer_shares.encrypted_shares[index]
+    local guarded, challenge, response = ZEN.keyring_pvss_share(x, generators.G, y, Y, det_chall)
+    if guarded then
+        return { dec_share = guarded, proof = { challenge, response }, index = index,
+                 enc_share = Y, pub_key = y }
+    end
     local S = Y * BIG.modinv(x, CURVE_ORDER)
     local point_array = {generators.G, y, S, Y}
     local conc_f = nil

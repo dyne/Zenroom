@@ -47,8 +47,7 @@ ZEN:add_schema(
 )
 
 When("create rsa key",function()
-    initkeyring'rsa'
-    ACK.keyring.rsa = RSA.keygen().private
+    createkey'rsa'
 end)
 
 -- generate the public key
@@ -60,7 +59,7 @@ When("create rsa public key",function()
 end)
 
 When("create rsa public key with secret key ''",function(sec)
-    local sk = have(sec)
+    local sk = sourcekey('rsa', sec)
     empty'rsa public key'
     ACK.rsa_public_key = RSA.pubgen(sk)
     new_codec('rsa public key')

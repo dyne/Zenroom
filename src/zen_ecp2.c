@@ -45,6 +45,7 @@
 //  @copyright Dyne.org foundation 2017-2019
 
 
+#include <zen_keyring_guard.h>
 #include <zenroom.h>
 
 #include <zen_error.h>
@@ -430,6 +431,62 @@ end:
 	END(1);
 }
 
+struct g2_keyring_workspace {
+	BIG order, scalar, mod[2];
+	ECP2 point;
+	ECP2_BLS381_mul_workspace multiplication;
+};
+
+struct g2_keyring_operation {
+	ecp2 *first, *second;
+	bool strict;
+};
+
+static bool keyring_g2_generator(struct g2_keyring_workspace *work, ecp2 *output,
+				  const unsigned char *key, size_t length, bool strict) {
+	if(!length || length > MODBYTES) return false;
+	BIG_fromBytesLen(work->scalar, (char *)key, (int)length);
+	if(strict && BIG_comp(work->scalar, work->order) >= 0) return false;
+	BIG_384_29_mod_workspace(work->scalar, work->order, work->mod);
+	if(BIG_iszilch(work->scalar)) ECP2_inf(&work->point);
+	else {
+		ECP2_generator(&work->point);
+		ECP2_BLS381_mul_using(&work->point, work->scalar, &work->multiplication);
+	}
+	ECP2_copy(&output->val, &work->point);
+	return true;
+}
+
+static bool keyring_g2_public(void *context, const unsigned char *key, size_t length,
+			      const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct g2_keyring_operation *args = context;
+	const size_t alignment = _Alignof(struct g2_keyring_workspace);
+	struct g2_keyring_workspace *work = (struct g2_keyring_workspace *)
+		(((uintptr_t)scratch + alignment - 1) & ~(uintptr_t)(alignment - 1));
+	BIG_rcopy(work->order, CURVE_Order);
+	return keyring_g2_generator(work, args->first, key, length, args->strict) &&
+	       (args->second ? keyring_g2_generator(work, args->second, second, second_len, args->strict) : !second_len);
+}
+
+static int ecp2_guarded_public(lua_State *L) {
+	if(!zen_keyring_is_ref(L, 1)) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const bool issuer = lua_toboolean(L, 2);
+	const struct zen_keyring_operation operation = {
+		issuer ? (1U << ZEN_KEYRING_ISSUER) :
+			((1U << ZEN_KEYRING_BBS) | (1U << ZEN_KEYRING_BBS_SHAKE) | (1U << ZEN_KEYRING_REFLOW)),
+		issuer ? ZEN_KEYRING_ISSUER_PAIR : ZEN_KEYRING_VALUE,
+		sizeof(struct g2_keyring_workspace) + _Alignof(struct g2_keyring_workspace) - 1, keyring_g2_public
+	};
+	struct g2_keyring_operation args = { .strict = lua_toboolean(L, 3), .first = ecp2_new(L) };
+	if(issuer) args.second = ecp2_new(L);
+	if(zen_keyring_ref_run_public(L, 1, &operation, &args) != ZEN_KEYRING_OK)
+		return luaL_error(L, "Guarded G2 public-key operation failed");
+	return issuer ? 2 : 1;
+}
+
 static int ecp2_mul(lua_State *L) {
 	BEGIN();
 	char *failed_msg = NULL;
@@ -740,6 +797,7 @@ int luaopen_ecp2(lua_State *L) {
 	(void)L;
 	const struct luaL_Reg ecp2_class[] = {
 		{"new", lua_new_ecp2},
+		{"guarded_public", ecp2_guarded_public},
 		{"generator", ecp2_generator},
 		{"G", ecp2_generator},
 		{"mapit", ecp2_mapit},

@@ -52,6 +52,23 @@ under the License.
 #define ECDH_DIV_BY_ZERO           -7
 #define ECDH_BAD_ASSUMPTION        -8*/
 
+typedef struct
+{
+    BIG_XXX order,secret,hash,r,s,nonce,x,y,mask,arithmetic[6];
+    DBIG_XXX reduce[3];
+    ECP_ZZZ generator,point;
+    ECP_ZZZ_mul_workspace mul;
+    AMCL_(hmac_workspace) hmac;
+    char secret_octets[MODBYTES_XXX+1], digest[64], vector[64], hmac_key[64];
+    char hash_octets[MODBYTES_XXX+1], input[64+1+2*(MODBYTES_XXX+1)];
+    char nonce_octets[2*(MODBYTES_XXX+1)+64+1];
+} ECP_ZZZ_private_workspace;
+
+#if CURVETYPE_ZZZ!=MONTGOMERY
+extern int ECP_ZZZ_SP_DSA_DET_USING(int sha,octet *s,octet *h,octet *r,octet *d,int *parity,
+                                    ECP_ZZZ_private_workspace *work);
+#endif
+
 /* ECDH primitives */
 /**	@brief Generate an ECC public/private key pair
  *

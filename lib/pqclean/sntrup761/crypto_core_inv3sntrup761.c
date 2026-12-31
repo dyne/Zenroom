@@ -1,5 +1,6 @@
 #include "crypto_core_inv3sntrup761.h"
 #include "params.h"
+#include "keypair_workspace.h"
 
 
 
@@ -40,10 +41,11 @@ static small F3_freeze(int16 x) {
 }
 
 /* byte p of output is 0 if recip succeeded; else -1 */
-int PQCLEAN_SNTRUP761_CLEAN_crypto_core_inv3sntrup761(unsigned char *outbytes, const unsigned char *inbytes) {
+int PQCLEAN_SNTRUP761_CLEAN_inv3_workspace(unsigned char *outbytes, const unsigned char *inbytes,
+        struct sntrup_inv3_workspace *work) {
     small *out = (void *) outbytes;
-    small *in = (void *) inbytes;
-    small f[p + 1], g[p + 1], v[p + 1], r[p + 1];
+    const small *in = (const small *) inbytes;
+    small *f = work->f, *g = work->g, *v = work->v, *r = work->r;
     int i, loop, delta;
     int sign, swap, t;
 
@@ -107,4 +109,9 @@ int PQCLEAN_SNTRUP761_CLEAN_crypto_core_inv3sntrup761(unsigned char *outbytes, c
 
     out[p] = (small) int16_nonzero_mask((int16) delta);
     return 0;
+}
+
+int PQCLEAN_SNTRUP761_CLEAN_crypto_core_inv3sntrup761(unsigned char *outbytes, const unsigned char *inbytes) {
+    struct sntrup_inv3_workspace work;
+    return PQCLEAN_SNTRUP761_CLEAN_inv3_workspace(outbytes, inbytes, &work);
 }

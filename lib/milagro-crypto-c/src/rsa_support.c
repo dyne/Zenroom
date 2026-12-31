@@ -22,23 +22,21 @@ under the License.
 #define ROUNDUP(a,b) ((a)-1)/(b)+1
 
 /* general purpose hash function w=hash(p|n|x|y) */
-int hashit(int sha,octet *p,int n,octet *w)
+static int hashit_workspace(int sha,octet *p,int n,octet *w,AMCL_(rsa_hash_workspace) *work)
 {
     int i,c[4],hlen;
-    hash256 sha256;
-    hash512 sha512;
-    char hh[64];
+    char *hh=work->digest;
 
     switch (sha)
     {
     case SHA256:
-        HASH256_init(&sha256);
+        HASH256_init(&work->state.sha256);
         break;
     case SHA384:
-        HASH384_init(&sha512);
+        HASH384_init(&work->state.sha512);
         break;
     case SHA512:
-        HASH512_init(&sha512);
+        HASH512_init(&work->state.sha512);
         break;
     }
 
@@ -49,13 +47,13 @@ int hashit(int sha,octet *p,int n,octet *w)
             switch(sha)
             {
             case SHA256:
-                HASH256_process(&sha256,p->val[i]);
+                HASH256_process(&work->state.sha256,p->val[i]);
                 break;
             case SHA384:
-                HASH384_process(&sha512,p->val[i]);
+                HASH384_process(&work->state.sha512,p->val[i]);
                 break;
             case SHA512:
-                HASH512_process(&sha512,p->val[i]);
+                HASH512_process(&work->state.sha512,p->val[i]);
                 break;
             }
         }
@@ -70,13 +68,13 @@ int hashit(int sha,octet *p,int n,octet *w)
             switch(sha)
             {
             case SHA256:
-                HASH256_process(&sha256,c[i]);
+                HASH256_process(&work->state.sha256,c[i]);
                 break;
             case SHA384:
-                HASH384_process(&sha512,c[i]);
+                HASH384_process(&work->state.sha512,c[i]);
                 break;
             case SHA512:
-                HASH512_process(&sha512,c[i]);
+                HASH512_process(&work->state.sha512,c[i]);
                 break;
             }
         }
@@ -85,13 +83,13 @@ int hashit(int sha,octet *p,int n,octet *w)
     switch (sha)
     {
     case SHA256:
-        HASH256_hash(&sha256,hh);
+        HASH256_hash(&work->state.sha256,hh);
         break;
     case SHA384:
-        HASH384_hash(&sha512,hh);
+        HASH384_hash(&work->state.sha512,hh);
         break;
     case SHA512:
-        HASH512_hash(&sha512,hh);
+        HASH512_hash(&work->state.sha512,hh);
         break;
     }
 
@@ -102,12 +100,18 @@ int hashit(int sha,octet *p,int n,octet *w)
     return hlen;
 }
 
+int hashit(int sha,octet *p,int n,octet *w)
+{
+    AMCL_(rsa_hash_workspace) work;
+    return hashit_workspace(sha,p,n,w,&work);
+}
+
 /* Mask Generation Function */
 
-static void MGF1(int sha,octet *z,int olen,octet *mask)
+static void mgf1_workspace(int sha,octet *z,int olen,octet *mask,
+                           AMCL_(rsa_hash_workspace) *work)
 {
-    char h[64];
-    octet H= {0,sizeof(h),h};
+    octet H= {0,sizeof(work->mask_digest),work->mask_digest};
     int hlen=sha;
     int counter,cthreshold;
 
@@ -116,11 +120,17 @@ static void MGF1(int sha,octet *z,int olen,octet *mask)
     cthreshold=ROUNDUP(olen,hlen);
     for (counter=0; counter<cthreshold; counter++)
     {
-        hashit(sha,z,counter,&H);
+        hashit_workspace(sha,z,counter,&H,work);
         if (mask->len+hlen>olen) OCT_jbytes(mask,H.val,olen%hlen);
         else                     OCT_joctet(mask,&H);
     }
     OCT_clear(&H);
+}
+
+static void MGF1(int sha,octet *z,int olen,octet *mask)
+{
+    AMCL_(rsa_hash_workspace) work;
+    mgf1_workspace(sha,z,olen,mask,&work);
 }
 
 /* SHAXXX identifier strings */
@@ -199,29 +209,29 @@ int OAEP_ENCODE(int sha,octet *m,csprng *RNG,octet *p,octet *f)
 
 /* OAEP Message Decoding for Decryption */
 
-int OAEP_DECODE(int sha,octet *p,octet *f)
+int AMCL_(OAEP_DECODE_WORKSPACE)(int sha,octet *p,octet *f,
+                                AMCL_(oaep_decode_workspace) *work)
 {
     int comp,x,t;
     int i,k,olen=f->max-1;
     int hlen,seedlen;
-    char dbmask[MAX_RSA_BYTES],seed[64],chash[64];
-    octet DBMASK= {0,sizeof(dbmask),dbmask};
-    octet SEED= {0,sizeof(seed),seed};
-    octet CHASH= {0,sizeof(chash),chash};
+    octet DBMASK= {0,sizeof(work->dbmask),work->dbmask};
+    octet SEED= {0,sizeof(work->seed),work->seed};
+    octet CHASH= {0,sizeof(work->chash),work->chash};
 
     seedlen=hlen=sha;
     if (olen<seedlen+hlen+1) return 1;
     if (!OCT_pad(f,olen+1)) return 1;
-    hashit(sha,p,-1,&CHASH);
+    hashit_workspace(sha,p,-1,&CHASH,&work->hash);
 
     x=f->val[0];
     for (i=seedlen; i<olen; i++)
         DBMASK.val[i-seedlen]=f->val[i+1];
     DBMASK.len=olen-seedlen;
 
-    MGF1(sha,&DBMASK,seedlen,&SEED);
+    mgf1_workspace(sha,&DBMASK,seedlen,&SEED,&work->hash);
     for (i=0; i<seedlen; i++) SEED.val[i]^=f->val[i+1];
-    MGF1(sha,&SEED,olen-seedlen,f);
+    mgf1_workspace(sha,&SEED,olen-seedlen,f,&work->hash);
     OCT_xor(&DBMASK,f);
 
     comp=OCT_ncomp(&CHASH,&DBMASK,hlen);
@@ -253,4 +263,10 @@ int OAEP_DECODE(int sha,octet *p,octet *f)
     OCT_clear(&DBMASK);
 
     return 0;
+}
+
+int OAEP_DECODE(int sha,octet *p,octet *f)
+{
+    AMCL_(oaep_decode_workspace) work;
+    return AMCL_(OAEP_DECODE_WORKSPACE)(sha,p,f,&work);
 }

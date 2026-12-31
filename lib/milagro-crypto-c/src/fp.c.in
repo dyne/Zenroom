@@ -21,6 +21,7 @@ under the License.
 /* Small Finite Field arithmetic */
 /* SU=m, SU is Stack Usage (NOT_SPECIAL Modulus) */
 
+#include "operation_scratch.h"
 #include "fp_YYY.h"
 
 /* Fast Modular Reduction Methods */
@@ -50,18 +51,20 @@ void FP_YYY_redc(BIG_XXX x,FP_YYY *y)
 /* reduce a DBIG to a BIG exploiting the special form of the modulus */
 void FP_YYY_mod(BIG_XXX r,DBIG_XXX d)
 {
-    BIG_XXX t,b;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, t);
+    AMCL_SCRATCH_TEMP(BIG_XXX, b);
     chunk v,tw;
-    BIG_XXX_split(t,b,d,MODBITS_YYY);
+    BIG_XXX_split((*t),(*b),d,MODBITS_YYY);
 
     /* Note that all of the excess gets pushed into t. So if squaring a value with a 4-bit excess, this results in
        t getting all 8 bits of the excess product! So products must be less than pR which is Montgomery compatible */
 
     if (MConst_YYY < NEXCESS_XXX)
     {
-        BIG_XXX_imul(t,t,MConst_YYY);
-        BIG_XXX_norm(t);
-        BIG_XXX_add(r,t,b);
+        BIG_XXX_imul((*t),(*t),MConst_YYY);
+        BIG_XXX_norm((*t));
+        BIG_XXX_add(r,(*t),(*b));
         BIG_XXX_norm(r);
         tw=r[NLEN_XXX-1];
         r[NLEN_XXX-1]&=TMASK_YYY;
@@ -69,8 +72,8 @@ void FP_YYY_mod(BIG_XXX r,DBIG_XXX d)
     }
     else
     {
-        v=BIG_XXX_pmul(t,t,MConst_YYY);
-        BIG_XXX_add(r,t,b);
+        v=BIG_XXX_pmul((*t),(*t),MConst_YYY);
+        BIG_XXX_add(r,(*t),(*b));
         BIG_XXX_norm(r);
         tw=r[NLEN_XXX-1];
         r[NLEN_XXX-1]&=TMASK_YYY;
@@ -102,23 +105,25 @@ void FP_YYY_redc(BIG_XXX x,FP_YYY *y)
 /* reduce a DBIG to a BIG exploiting the special form of the modulus */
 void FP_YYY_mod(BIG_XXX r,DBIG_XXX d)
 {
-    BIG_XXX t,b;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, t);
+    AMCL_SCRATCH_TEMP(BIG_XXX, b);
     chunk carry;
-    BIG_XXX_split(t,b,d,MBITS_YYY);
+    BIG_XXX_split((*t),(*b),d,MBITS_YYY);
 
-    BIG_XXX_add(r,t,b);
+    BIG_XXX_add(r,(*t),(*b));
 
-    BIG_XXX_dscopy(d,t);
+    BIG_XXX_dscopy(d,(*t));
     BIG_XXX_dshl(d,MBITS_YYY/2);
 
-    BIG_XXX_split(t,b,d,MBITS_YYY);
+    BIG_XXX_split((*t),(*b),d,MBITS_YYY);
 
-    BIG_XXX_add(r,r,t);
-    BIG_XXX_add(r,r,b);
+    BIG_XXX_add(r,r,(*t));
+    BIG_XXX_add(r,r,(*b));
     BIG_XXX_norm(r);
-    BIG_XXX_shl(t,MBITS_YYY/2);
+    BIG_XXX_shl((*t),MBITS_YYY/2);
 
-    BIG_XXX_add(r,r,t);
+    BIG_XXX_add(r,r,(*t));
 
     carry=r[NLEN_XXX-1]>>TBITS_YYY;
 
@@ -136,21 +141,23 @@ void FP_YYY_mod(BIG_XXX r,DBIG_XXX d)
 /* convert to Montgomery n-residue form */
 void FP_YYY_nres(FP_YYY *y,BIG_XXX x)
 {
-    DBIG_XXX d;
-    BIG_XXX r;
-    BIG_XXX_rcopy(r,R2modp_YYY);
-    BIG_XXX_mul(d,x,r);
-    FP_YYY_mod(y->g,d);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(DBIG_XXX, d);
+    AMCL_SCRATCH_TEMP(BIG_XXX, r);
+    BIG_XXX_rcopy((*r),R2modp_YYY);
+    BIG_XXX_mul((*d),x,(*r));
+    FP_YYY_mod(y->g,(*d));
     y->XES=2;
 }
 
 /* convert back to regular form */
 void FP_YYY_redc(BIG_XXX x,FP_YYY *y)
 {
-    DBIG_XXX d;
-    BIG_XXX_dzero(d);
-    BIG_XXX_dscopy(d,y->g);
-    FP_YYY_mod(x,d);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(DBIG_XXX, d);
+    BIG_XXX_dzero((*d));
+    BIG_XXX_dscopy((*d),y->g);
+    FP_YYY_mod(x,(*d));
 }
 
 /* fast modular reduction from DBIG to BIG exploiting special form of the modulus */
@@ -172,21 +179,23 @@ void FP_YYY_mod(BIG_XXX a,DBIG_XXX d)
 /* convert to Montgomery n-residue form */
 void FP_YYY_nres(FP_YYY *y,BIG_XXX x)
 {
-    DBIG_XXX d;
-    BIG_XXX r;
-    BIG_XXX_rcopy(r,R2modp_YYY);
-    BIG_XXX_mul(d,x,r);
-    FP_YYY_mod(y->g,d);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(DBIG_XXX, d);
+    AMCL_SCRATCH_TEMP(BIG_XXX, r);
+    BIG_XXX_rcopy((*r),R2modp_YYY);
+    BIG_XXX_mul((*d),x,(*r));
+    FP_YYY_mod(y->g,(*d));
     y->XES=2;
 }
 
 /* convert back to regular form */
 void FP_YYY_redc(BIG_XXX x,FP_YYY *y)
 {
-    DBIG_XXX d;
-    BIG_XXX_dzero(d);
-    BIG_XXX_dscopy(d,y->g);
-    FP_YYY_mod(x,d);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(DBIG_XXX, d);
+    BIG_XXX_dzero((*d));
+    BIG_XXX_dscopy((*d),y->g);
+    FP_YYY_mod(x,(*d));
 }
 
 
@@ -195,9 +204,10 @@ void FP_YYY_redc(BIG_XXX x,FP_YYY *y)
 /* SU= 112 */
 void FP_YYY_mod(BIG_XXX a,DBIG_XXX d)
 {
-    BIG_XXX mdls;
-    BIG_XXX_rcopy(mdls,Modulus_YYY);
-    BIG_XXX_monty(a,mdls,MConst_YYY,d);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, mdls);
+    BIG_XXX_rcopy((*mdls),Modulus_YYY);
+    BIG_XXX_monty(a,(*mdls),MConst_YYY,d);
 }
 
 #endif
@@ -206,11 +216,13 @@ void FP_YYY_mod(BIG_XXX a,DBIG_XXX d)
 /* SU= 48 */
 int FP_YYY_iszilch(FP_YYY *x)
 {
-    BIG_XXX m,t;
-    BIG_XXX_rcopy(m,Modulus_YYY);
-    BIG_XXX_copy(t,x->g);
-    BIG_XXX_mod(t,m);
-    return BIG_XXX_iszilch(t);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, m);
+    AMCL_SCRATCH_TEMP(BIG_XXX, t);
+    BIG_XXX_rcopy((*m),Modulus_YYY);
+    BIG_XXX_copy((*t),x->g);
+    BIG_XXX_mod((*t),(*m));
+    return BIG_XXX_iszilch((*t));
 }
 
 void FP_YYY_copy(FP_YYY *y,FP_YYY *x)
@@ -221,9 +233,10 @@ void FP_YYY_copy(FP_YYY *y,FP_YYY *x)
 
 void FP_YYY_rcopy(FP_YYY *y, const BIG_XXX c)
 {
-    BIG_XXX b;
-    BIG_XXX_rcopy(b,c);
-    FP_YYY_nres(y,b);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, b);
+    BIG_XXX_rcopy((*b),c);
+    FP_YYY_nres(y,(*b));
 }
 
 /* Swap a and b if d=1 */
@@ -256,12 +269,14 @@ void FP_YYY_zero(FP_YYY *x)
 
 int FP_YYY_equals(FP_YYY *x,FP_YYY *y)
 {
-    FP_YYY xg,yg;
-    FP_YYY_copy(&xg,x);
-    FP_YYY_copy(&yg,y);
-    FP_YYY_reduce(&xg);
-    FP_YYY_reduce(&yg);
-    if (BIG_XXX_comp(xg.g,yg.g)==0) return 1;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP_YYY, xg);
+    AMCL_SCRATCH_TEMP(FP_YYY, yg);
+    FP_YYY_copy(xg,x);
+    FP_YYY_copy(yg,y);
+    FP_YYY_reduce(xg);
+    FP_YYY_reduce(yg);
+    if (BIG_XXX_comp(xg->g,(*yg).g)==0) return 1;
     return 0;
 }
 
@@ -296,7 +311,8 @@ int tdadd=0,rdadd=0,tdneg=0,rdneg=0;
 /* SU= 88 */
 void FP_YYY_mul(FP_YYY *r,FP_YYY *a,FP_YYY *b)
 {
-    DBIG_XXX d;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(DBIG_XXX, d);
 
     if ((sign64)a->XES*b->XES>(sign64)FEXCESS_YYY)
     {
@@ -309,8 +325,8 @@ void FP_YYY_mul(FP_YYY *r,FP_YYY *a,FP_YYY *b)
 #ifdef FUSED_MODMUL
     FP_YYY_modmul(r->g,a->g,b->g);
 #else
-    BIG_XXX_mul(d,a->g,b->g);
-    FP_YYY_mod(r->g,d);
+    BIG_XXX_mul((*d),a->g,b->g);
+    FP_YYY_mod(r->g,(*d));
 #endif
     r->XES=2;
 }
@@ -320,6 +336,7 @@ void FP_YYY_mul(FP_YYY *r,FP_YYY *a,FP_YYY *b)
 /* SU= 136 */
 void FP_YYY_imul(FP_YYY *r,FP_YYY *a,int c)
 {
+    AMCL_SCRATCH_FRAME;
     int s=0;
 
     if (c<0)
@@ -329,15 +346,15 @@ void FP_YYY_imul(FP_YYY *r,FP_YYY *a,int c)
     }
 
 #if MODTYPE_YYY==PSEUDO_MERSENNE || MODTYPE_YYY==GENERALISED_MERSENNE
-    DBIG_XXX d;
-    BIG_XXX_pxmul(d,a->g,c);
-    FP_YYY_mod(r->g,d);
+    AMCL_SCRATCH_TEMP(DBIG_XXX, d);
+    BIG_XXX_pxmul((*d),a->g,c);
+    FP_YYY_mod(r->g,(*d));
     r->XES=2;
 
 #else
     //Montgomery
-    BIG_XXX k;
-    FP_YYY f;
+    AMCL_SCRATCH_TEMP(BIG_XXX, k);
+    AMCL_SCRATCH_TEMP(FP_YYY, f);
     if (a->XES*c<=FEXCESS_YYY)
     {
         BIG_XXX_pmul(r->g,a->g,c);
@@ -346,11 +363,11 @@ void FP_YYY_imul(FP_YYY *r,FP_YYY *a,int c)
     else
     {
         // don't want to do this - only a problem for Montgomery modulus and larger constants
-        BIG_XXX_zero(k);
-        BIG_XXX_inc(k,c);
-        BIG_XXX_norm(k);
-        FP_YYY_nres(&f,k);
-        FP_YYY_mul(r,a,&f);
+        BIG_XXX_zero((*k));
+        BIG_XXX_inc((*k),c);
+        BIG_XXX_norm((*k));
+        FP_YYY_nres(f,(*k));
+        FP_YYY_mul(r,a,f);
     }
 #endif
 
@@ -365,7 +382,8 @@ void FP_YYY_imul(FP_YYY *r,FP_YYY *a,int c)
 /* SU= 88 */
 void FP_YYY_sqr(FP_YYY *r,FP_YYY *a)
 {
-    DBIG_XXX d;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(DBIG_XXX, d);
 
     if ((sign64)a->XES*a->XES>(sign64)FEXCESS_YYY)
     {
@@ -375,8 +393,8 @@ void FP_YYY_sqr(FP_YYY *r,FP_YYY *a)
         FP_YYY_reduce(a);
     }
 
-    BIG_XXX_sqr(d,a->g);
-    FP_YYY_mod(r->g,d);
+    BIG_XXX_sqr((*d),a->g);
+    FP_YYY_mod(r->g,(*d));
     r->XES=2;
 }
 
@@ -399,9 +417,10 @@ void FP_YYY_add(FP_YYY *r,FP_YYY *a,FP_YYY *b)
 /* SU= 56 */
 void FP_YYY_sub(FP_YYY *r,FP_YYY *a,FP_YYY *b)
 {
-    FP_YYY n;
-    FP_YYY_neg(&n,b);
-    FP_YYY_add(r,a,&n);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP_YYY, n);
+    FP_YYY_neg(n,b);
+    FP_YYY_add(r,a,n);
 }
 
 // https://graphics.stanford.edu/~seander/bithacks.html
@@ -448,32 +467,34 @@ static int quo(BIG_XXX n,BIG_XXX m)
 /* Fully reduce a mod Modulus */
 void FP_YYY_reduce(FP_YYY *a)
 {
-    BIG_XXX m,r;
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, m);
+    AMCL_SCRATCH_TEMP(BIG_XXX, r);
     int sr,sb,q;
     chunk carry;
 
-    BIG_XXX_rcopy(m,Modulus_YYY);
+    BIG_XXX_rcopy((*m),Modulus_YYY);
 
     BIG_XXX_norm(a->g);
 
     if (a->XES>16)
     {
-        q=quo(a->g,m);
-        carry=BIG_XXX_pmul(r,m,q);
-        r[NLEN_XXX-1]+=(carry<<BASEBITS_XXX); // correction - put any carry out back in again
-        BIG_XXX_sub(a->g,a->g,r);
+        q=quo(a->g,(*m));
+        carry=BIG_XXX_pmul((*r),(*m),q);
+        (*r)[NLEN_XXX-1]+=(carry<<BASEBITS_XXX); // correction - put any carry out back in again
+        BIG_XXX_sub(a->g,a->g,(*r));
         BIG_XXX_norm(a->g);
         sb=2;
     }
     else sb=logb2(a->XES-1);  // sb does not depend on the actual data
 
-    BIG_XXX_fshl(m,sb);
+    BIG_XXX_fshl((*m),sb);
 
     while (sb>0)
     {
 // constant time...
-        sr=BIG_XXX_ssn(r,a->g,m);  // optimized combined shift, subtract and norm
-        BIG_XXX_cmove(a->g,r,1-sr);
+        sr=BIG_XXX_ssn((*r),a->g,(*m));  // optimized combined shift, subtract and norm
+        BIG_XXX_cmove(a->g,(*r),1-sr);
         sb--;
     }
 
@@ -490,14 +511,15 @@ void FP_YYY_norm(FP_YYY *x)
 /* SU= 64 */
 void FP_YYY_neg(FP_YYY *r,FP_YYY *a)
 {
+    AMCL_SCRATCH_FRAME;
     int sb;
-    BIG_XXX m;
+    AMCL_SCRATCH_TEMP(BIG_XXX, m);
 
-    BIG_XXX_rcopy(m,Modulus_YYY);
+    BIG_XXX_rcopy((*m),Modulus_YYY);
 
     sb=logb2(a->XES-1);
-    BIG_XXX_fshl(m,sb);
-    BIG_XXX_sub(r->g,m,a->g);
+    BIG_XXX_fshl((*m),sb);
+    BIG_XXX_sub(r->g,(*m),a->g);
     r->XES=((sign32)1<<sb)+1;
 
     if (r->XES>FEXCESS_YYY)
@@ -538,21 +560,25 @@ void FP_YYY_div2(FP_YYY *r,FP_YYY *a)
 
 static void FP_YYY_fpow(FP_YYY *r,FP_YYY *x)
 {
+    AMCL_SCRATCH_FRAME;
     int i,j,k,bw,w,c,nw,lo,m,n;
-    FP_YYY xp[11],t,key;
+    typedef FP_YYY scratch_xp_array[11];
+    AMCL_SCRATCH_TEMP(scratch_xp_array, xp);
+    AMCL_SCRATCH_TEMP(FP_YYY, t);
+    AMCL_SCRATCH_TEMP(FP_YYY, key);
     const int ac[]= {1,2,3,6,12,15,30,60,120,240,255};
 // phase 1
-    FP_YYY_copy(&xp[0],x);	// 1
-    FP_YYY_sqr(&xp[1],x); // 2
-    FP_YYY_mul(&xp[2],&xp[1],x);  //3
-    FP_YYY_sqr(&xp[3],&xp[2]);  // 6
-    FP_YYY_sqr(&xp[4],&xp[3]); // 12
-    FP_YYY_mul(&xp[5],&xp[4],&xp[2]); // 15
-    FP_YYY_sqr(&xp[6],&xp[5]); // 30
-    FP_YYY_sqr(&xp[7],&xp[6]); // 60
-    FP_YYY_sqr(&xp[8],&xp[7]); // 120
-    FP_YYY_sqr(&xp[9],&xp[8]); // 240
-    FP_YYY_mul(&xp[10],&xp[9],&xp[5]); // 255
+    FP_YYY_copy(&(*xp)[0],x);	// 1
+    FP_YYY_sqr(&(*xp)[1],x); // 2
+    FP_YYY_mul(&(*xp)[2],&(*xp)[1],x);  //3
+    FP_YYY_sqr(&(*xp)[3],&(*xp)[2]);  // 6
+    FP_YYY_sqr(&(*xp)[4],&(*xp)[3]); // 12
+    FP_YYY_mul(&(*xp)[5],&(*xp)[4],&(*xp)[2]); // 15
+    FP_YYY_sqr(&(*xp)[6],&(*xp)[5]); // 30
+    FP_YYY_sqr(&(*xp)[7],&(*xp)[6]); // 60
+    FP_YYY_sqr(&(*xp)[8],&(*xp)[7]); // 120
+    FP_YYY_sqr(&(*xp)[9],&(*xp)[8]); // 240
+    FP_YYY_mul(&(*xp)[10],&(*xp)[9],&(*xp)[5]); // 255
 
 #if MODTYPE_YYY==PSEUDO_MERSENNE
     n=MODBITS_YYY;
@@ -585,36 +611,36 @@ static void FP_YYY_fpow(FP_YYY *r,FP_YYY *x)
     {
         i=10;
         while (ac[i]>k) i--;
-        FP_YYY_copy(&key,&xp[i]);
+        FP_YYY_copy(key,&(*xp)[i]);
         k-=ac[i];
     }
     while (k!=0)
     {
         i--;
         if (ac[i]>k) continue;
-        FP_YYY_mul(&key,&key,&xp[i]);
+        FP_YYY_mul(key,key,&(*xp)[i]);
         k-=ac[i];
     }
 
 // phase 2
-    FP_YYY_copy(&xp[1],&xp[2]);
-    FP_YYY_copy(&xp[2],&xp[5]);
-    FP_YYY_copy(&xp[3],&xp[10]);
+    FP_YYY_copy(&(*xp)[1],&(*xp)[2]);
+    FP_YYY_copy(&(*xp)[2],&(*xp)[5]);
+    FP_YYY_copy(&(*xp)[3],&(*xp)[10]);
 
     j=3;
     m=8;
     nw=n-bw;
     while (2*m<nw)
     {
-        FP_YYY_copy(&t,&xp[j++]);
+        FP_YYY_copy(t,&(*xp)[j++]);
         for (i=0; i<m; i++)
-            FP_YYY_sqr(&t,&t);
-        FP_YYY_mul(&xp[j],&xp[j-1],&t);
+            FP_YYY_sqr(t,t);
+        FP_YYY_mul(&(*xp)[j],&(*xp)[j-1],t);
         m*=2;
     }
 
     lo=nw-m;
-    FP_YYY_copy(r,&xp[j]);
+    FP_YYY_copy(r,&(*xp)[j]);
 
     while (lo!=0)
     {
@@ -622,10 +648,10 @@ static void FP_YYY_fpow(FP_YYY *r,FP_YYY *x)
         j--;
         if (lo<m) continue;
         lo-=m;
-        FP_YYY_copy(&t,r);
+        FP_YYY_copy(t,r);
         for (i=0; i<m; i++)
-            FP_YYY_sqr(&t,&t);
-        FP_YYY_mul(r,&t,&xp[j]);
+            FP_YYY_sqr(t,t);
+        FP_YYY_mul(r,t,&(*xp)[j]);
     }
 // phase 3
 
@@ -633,37 +659,39 @@ static void FP_YYY_fpow(FP_YYY *r,FP_YYY *x)
     {
         for (i=0; i<bw; i++ )
             FP_YYY_sqr(r,r);
-        FP_YYY_mul(r,r,&key);
+        FP_YYY_mul(r,r,key);
     }
 #if MODTYPE_YYY==GENERALISED_MERSENNE  // Goldilocks ONLY
-    FP_YYY_copy(&key,r);
-    FP_YYY_sqr(&t,&key);
-    FP_YYY_mul(r,&t,x);
+    FP_YYY_copy(key,r);
+    FP_YYY_sqr(t,key);
+    FP_YYY_mul(r,t,x);
     for (i=0; i<n+1; i++)
         FP_YYY_sqr(r,r);
-    FP_YYY_mul(r,r,&key);
+    FP_YYY_mul(r,r,key);
 #endif
 }
 
 void FP_YYY_inv(FP_YYY *r,FP_YYY *x)
 {
-    FP_YYY y,t;
-    FP_YYY_fpow(&y,x);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(FP_YYY, y);
+    AMCL_SCRATCH_TEMP(FP_YYY, t);
+    FP_YYY_fpow(y,x);
     if (MOD8_YYY==5)
     {
         // r=x^3.y^8
-        FP_YYY_sqr(&t,x);
-        FP_YYY_mul(&t,&t,x);
-        FP_YYY_sqr(&y,&y);
-        FP_YYY_sqr(&y,&y);
-        FP_YYY_sqr(&y,&y);
-        FP_YYY_mul(r,&t,&y);
+        FP_YYY_sqr(t,x);
+        FP_YYY_mul(t,t,x);
+        FP_YYY_sqr(y,y);
+        FP_YYY_sqr(y,y);
+        FP_YYY_sqr(y,y);
+        FP_YYY_mul(r,t,y);
     }
     else
     {
-        FP_YYY_sqr(&y,&y);
-        FP_YYY_sqr(&y,&y);
-        FP_YYY_mul(r,&y,x);
+        FP_YYY_sqr(y,y);
+        FP_YYY_sqr(y,y);
+        FP_YYY_mul(r,y,x);
     }
 }
 
@@ -671,37 +699,40 @@ void FP_YYY_inv(FP_YYY *r,FP_YYY *x)
 
 void FP_YYY_pow(FP_YYY *r,FP_YYY *a,BIG_XXX b)
 {
-    sign8 w[1+(NLEN_XXX*BASEBITS_XXX+3)/4];
-    FP_YYY tb[16];
-    BIG_XXX t;
+    AMCL_SCRATCH_FRAME;
+    typedef sign8 scratch_w_array[1+(NLEN_XXX*BASEBITS_XXX+3)/4];
+    AMCL_SCRATCH_TEMP(scratch_w_array, w);
+    typedef FP_YYY scratch_tb_array[16];
+    AMCL_SCRATCH_TEMP(scratch_tb_array, tb);
+    AMCL_SCRATCH_TEMP(BIG_XXX, t);
     int i,nb;
 
     FP_YYY_norm(a);
     BIG_XXX_norm(b);
-    BIG_XXX_copy(t,b);
-    nb=1+(BIG_XXX_nbits(t)+3)/4;
+    BIG_XXX_copy((*t),b);
+    nb=1+(BIG_XXX_nbits((*t))+3)/4;
     /* convert exponent to 4-bit window */
     for (i=0; i<nb; i++)
     {
-        w[i]=BIG_XXX_lastbits(t,4);
-        BIG_XXX_dec(t,w[i]);
-        BIG_XXX_norm(t);
-        BIG_XXX_fshr(t,4);
+        (*w)[i]=BIG_XXX_lastbits((*t),4);
+        BIG_XXX_dec((*t),(*w)[i]);
+        BIG_XXX_norm((*t));
+        BIG_XXX_fshr((*t),4);
     }
 
-    FP_YYY_one(&tb[0]);
-    FP_YYY_copy(&tb[1],a);
+    FP_YYY_one(&(*tb)[0]);
+    FP_YYY_copy(&(*tb)[1],a);
     for (i=2; i<16; i++)
-        FP_YYY_mul(&tb[i],&tb[i-1],a);
+        FP_YYY_mul(&(*tb)[i],&(*tb)[i-1],a);
 
-    FP_YYY_copy(r,&tb[w[nb-1]]);
+    FP_YYY_copy(r,&(*tb)[(*w)[nb-1]]);
     for (i=nb-2; i>=0; i--)
     {
         FP_YYY_sqr(r,r);
         FP_YYY_sqr(r,r);
         FP_YYY_sqr(r,r);
         FP_YYY_sqr(r,r);
-        FP_YYY_mul(r,r,&tb[w[i]]);
+        FP_YYY_mul(r,r,&(*tb)[(*w)[i]]);
     }
     FP_YYY_reduce(r);
 }
@@ -709,12 +740,13 @@ void FP_YYY_pow(FP_YYY *r,FP_YYY *a,BIG_XXX b)
 /* set w=1/x */
 void FP_YYY_inv(FP_YYY *w,FP_YYY *x)
 {
+    AMCL_SCRATCH_FRAME;
 
-    BIG_XXX m2;
-    BIG_XXX_rcopy(m2,Modulus_YYY);
-    BIG_XXX_dec(m2,2);
-    BIG_XXX_norm(m2);
-    FP_YYY_pow(w,x,m2);
+    AMCL_SCRATCH_TEMP(BIG_XXX, m2);
+    BIG_XXX_rcopy((*m2),Modulus_YYY);
+    BIG_XXX_dec((*m2),2);
+    BIG_XXX_norm((*m2));
+    FP_YYY_pow(w,x,(*m2));
 }
 #endif
 
@@ -722,9 +754,10 @@ void FP_YYY_inv(FP_YYY *w,FP_YYY *x)
 /* set n=1 */
 void FP_YYY_one(FP_YYY *n)
 {
-    BIG_XXX b;
-    BIG_XXX_one(b);
-    FP_YYY_nres(n,b);
+    AMCL_SCRATCH_FRAME;
+    AMCL_SCRATCH_TEMP(BIG_XXX, b);
+    BIG_XXX_one((*b));
+    FP_YYY_nres(n,(*b));
 }
 
 /* is r a QR? */

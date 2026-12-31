@@ -9,6 +9,15 @@ void PQCLEAN_KYBER512_CLEAN_indcpa_keypair(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTE
         uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES]);
 void PQCLEAN_KYBER512_CLEAN_indcpa_keypair_derand(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
         uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES], const uint8_t coins[KYBER_SYMBYTES]);
+size_t PQCLEAN_KYBER512_CLEAN_indcpa_workspace_bytes(void);
+void PQCLEAN_KYBER512_CLEAN_indcpa_keypair_workspace(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
+        uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES], const uint8_t coins[KYBER_SYMBYTES], void *workspace);
+
+size_t PQCLEAN_KYBER512_CLEAN_indcpa_consumer_bytes(void);
+void PQCLEAN_KYBER512_CLEAN_indcpa_enc_workspace(uint8_t *ct, const uint8_t *message,
+        const uint8_t *pk, const uint8_t *coins, void *workspace);
+void PQCLEAN_KYBER512_CLEAN_indcpa_dec_workspace(uint8_t *message, const uint8_t *ct,
+        const uint8_t *sk, void *workspace);
 
 void PQCLEAN_KYBER512_CLEAN_indcpa_enc(uint8_t c[KYBER_INDCPA_BYTES],
                                        const uint8_t m[KYBER_INDCPA_MSGBYTES],

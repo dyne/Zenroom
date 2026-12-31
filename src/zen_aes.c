@@ -23,7 +23,9 @@
 #include <strings.h>
 
 #include <zen_octet.h>
+#include <zen_error.h>
 #include <zen_memory.h>
+#include <zen_keyring_guard.h>
 #include <lua_functions.h>
 
 #include <zenroom.h>
@@ -90,6 +92,208 @@ static const octet *aes_octet_arg(lua_State *L, int n, const char *name) {
 		return NULL;
 	}
 	return o;
+}
+
+enum fsp_operation {
+	FSP_ENCODE_MESSAGE, FSP_DECODE_MESSAGE, FSP_ENCODE_RESPONSE, FSP_DECODE_RESPONSE
+};
+
+enum { FSP_BLOCK_BYTES = 16, FSP_TAG_BYTES = 4, FSP_TEXT_BYTES = ZEN_FSP_SESSION_BYTES - FSP_TAG_BYTES - 1 };
+
+struct fsp_workspace {
+	unsigned char session[ZEN_FSP_SESSION_BYTES];
+	unsigned char text[ZEN_FSP_SESSION_BYTES];
+	unsigned char transfer[ZEN_FSP_SESSION_BYTES];
+	char digest[32], stream[FSP_BLOCK_BYTES], counter[FSP_BLOCK_BYTES];
+	hash256 hash;
+	amcl_aes aes;
+	unsign32 aes_work[8];
+};
+
+enum fsp_auth_failure { FSP_AUTH_OK, FSP_AUTH_MESSAGE, FSP_AUTH_RESPONSE };
+
+struct fsp_arguments {
+	zenroom_t *vm;
+	enum fsp_operation operation;
+	enum fsp_auth_failure auth_failure;
+	const octet *nonce, *tag, *data, *transfer, *payload;
+	bool supplied_session;
+	octet *output, *output_transfer;
+	bool discard_legacy_draw;
+};
+
+static void fsp_hash(struct fsp_workspace *work, const unsigned char *data, size_t length) {
+	HASH256_init(&work->hash);
+	for(size_t i = 0; i < length; i++) HASH256_process(&work->hash, data[i]);
+	HASH256_hash(&work->hash, work->digest);
+}
+
+static bool fsp_transform(struct fsp_workspace *work, const unsigned char *key, size_t length,
+			  unsigned char *data, size_t bytes) {
+	fsp_hash(work, key, length);
+	memcpy(work->stream, work->counter, sizeof work->stream);
+	if(!AMCL_(AES_INIT_WORKSPACE)(&work->aes, ECB, sizeof work->digest, work->digest,
+				      NULL, work->aes_work)) return false;
+	AMCL_(AES_ECB_ENCRYPT_WORKSPACE)(&work->aes, (unsigned char *)work->stream, work->aes_work);
+	for(size_t i = 0; i < bytes && i < sizeof work->stream; i++)
+		data[i] ^= (unsigned char)work->stream[i];
+	return true;
+}
+
+static bool fsp_decode_message(struct fsp_workspace *work, const struct fsp_arguments *args,
+			       const unsigned char *key, const octet *ciphertext) {
+	if(args->transfer->len != ZEN_FSP_SESSION_BYTES || ciphertext->len > ZEN_FSP_SESSION_BYTES)
+		return false;
+	for(size_t i = 0; i < sizeof work->transfer; i++)
+		work->transfer[i] = (unsigned char)args->nonce->val[i % args->nonce->len];
+	if(!fsp_transform(work, key, 32, work->transfer, sizeof work->transfer)) return false;
+	for(size_t i = 0; i < sizeof work->session; i++)
+		work->session[i] = work->transfer[i] ^ (unsigned char)args->transfer->val[i];
+	if(!fsp_transform(work, key, 32, work->session, sizeof work->session)) return false;
+
+	const size_t pad = sizeof work->text - (size_t)ciphertext->len;
+	memset(work->text, 0, pad);
+	memcpy(work->text + pad, ciphertext->val, ciphertext->len);
+	for(size_t i = 0; i < sizeof work->text; i++) work->text[i] ^= work->session[i];
+	return fsp_transform(work, work->session, sizeof work->session, work->text, sizeof work->text);
+}
+
+static bool fsp_check_tag(const struct fsp_workspace *work, const octet *tag) {
+	unsigned int mismatch = 0;
+	for(size_t i = 0; i < FSP_TAG_BYTES; i++) mismatch |= work->text[i] ^ (unsigned char)tag->val[i];
+	return mismatch == 0;
+}
+
+static size_t fsp_cleartext_length(const unsigned char *text, size_t length) {
+	const unsigned char *end = memchr(text, '\0', length);
+	return end ? (size_t)(end - text) : length;
+}
+
+static bool fsp_prepare_text(struct fsp_workspace *work, const struct fsp_arguments *args,
+			     size_t *length) {
+	const size_t text_bytes = (size_t)args->data->len;
+	if(text_bytes > FSP_TEXT_BYTES) return false;
+	memcpy(work->text, args->tag->val, FSP_TAG_BYTES);
+	memcpy(work->text + FSP_TAG_BYTES, args->data->val, text_bytes);
+	*length = text_bytes + FSP_TAG_BYTES;
+	if(text_bytes == FSP_TEXT_BYTES) return true;
+	work->text[(*length)++] = 0;
+	if(zen_rng_fill(args->vm, work->text + *length, sizeof work->text - *length) != 0) return false;
+	*length = sizeof work->text;
+	return true;
+}
+
+static bool fsp_process_key(void *context, const unsigned char *key, size_t key_length,
+			    const unsigned char *cached, unsigned char *scratch) {
+	struct fsp_arguments *args = context;
+	struct fsp_workspace *work = (struct fsp_workspace *)scratch;
+	if(key_length != 32 || args->nonce->len == 0 || args->tag->len != FSP_TAG_BYTES) return false;
+	fsp_hash(work, (const unsigned char *)args->nonce->val, args->nonce->len);
+	memcpy(work->counter, work->digest, sizeof work->counter);
+
+	const unsigned char *session = cached;
+
+	size_t length;
+	switch(args->operation) {
+	case FSP_ENCODE_MESSAGE:
+		if(args->discard_legacy_draw && zen_rng_fill(args->vm, work->session, sizeof work->session) != 0)
+			return false;
+		if(!args->supplied_session) {
+			if(zen_rng_fill(args->vm, work->session, sizeof work->session) != 0) return false;
+			session = work->session;
+		}
+		memcpy(work->transfer, session, sizeof work->transfer);
+		if(!fsp_transform(work, key, key_length, work->transfer, sizeof work->transfer)) return false;
+		for(size_t i = 0; i < sizeof work->text; i++)
+			work->text[i] = (unsigned char)args->nonce->val[i % args->nonce->len];
+		if(!fsp_transform(work, key, key_length, work->text, sizeof work->text)) return false;
+		for(size_t i = 0; i < sizeof work->text; i++)
+			args->output_transfer->val[i] = (char)(work->transfer[i] ^ work->text[i]);
+		args->output_transfer->len = sizeof work->transfer;
+		if(!fsp_prepare_text(work, args, &length)) return false;
+		for(size_t i = 0; i < length; i++) work->text[i] ^= session[i];
+		if(!fsp_transform(work, session, sizeof work->session, work->text, length)) return false;
+		break;
+	case FSP_DECODE_MESSAGE:
+		if(!fsp_decode_message(work, args, key, args->data)) return false;
+		if(!fsp_check_tag(work, args->tag)) {
+			args->auth_failure = FSP_AUTH_MESSAGE;
+			return false;
+		}
+		length = fsp_cleartext_length(work->text + FSP_TAG_BYTES, sizeof work->text - FSP_TAG_BYTES);
+		memcpy(args->output->val, work->text + FSP_TAG_BYTES, length);
+		args->output->len = length;
+		return true;
+	case FSP_ENCODE_RESPONSE:
+	case FSP_DECODE_RESPONSE:
+		if(args->transfer) {
+			if(!fsp_decode_message(work, args, key, args->payload)) return false;
+			if(!fsp_check_tag(work, args->tag)) {
+				args->auth_failure = FSP_AUTH_MESSAGE;
+				return false;
+			}
+			session = work->session;
+		}
+		if(!session) return false;
+		if(args->operation == FSP_ENCODE_RESPONSE) {
+			if(!fsp_prepare_text(work, args, &length)) return false;
+			for(size_t i = 0; i < length; i++) work->text[i] ^= session[i];
+			if(!fsp_transform(work, key, key_length, work->text, length)) return false;
+		} else {
+			length = (size_t)args->data->len;
+			if(length < FSP_TAG_BYTES || length > sizeof work->text) return false;
+			for(size_t i = 0; i < length; i++) work->text[i] = session[i] ^ (unsigned char)args->data->val[i];
+			if(!fsp_transform(work, key, key_length, work->text, length)) return false;
+			length = fsp_cleartext_length(work->text, length);
+			if(length < FSP_TAG_BYTES || !fsp_check_tag(work, args->tag)) {
+				args->auth_failure = FSP_AUTH_RESPONSE;
+				return false;
+			}
+			length -= FSP_TAG_BYTES;
+			memmove(work->text, work->text + FSP_TAG_BYTES, length);
+		}
+		break;
+	default:
+		return false;
+	}
+	memcpy(args->output->val, work->text, length);
+	args->output->len = length;
+	return true;
+}
+
+static int aes_fsp_process(lua_State *L) {
+	static const char *const names[] = { "encode message", "decode message", "encode response", "decode response", NULL };
+	struct fsp_arguments args = {
+		.vm = zen_get_context(L), .operation = (enum fsp_operation)luaL_checkoption(L, 2, NULL, names)
+	};
+	args.nonce = aes_octet_arg(L, 3, "FSP nonce");
+	args.tag = aes_octet_arg(L, 4, "FSP tag");
+	args.data = aes_octet_arg(L, 5, "FSP input");
+	if(!lua_isnoneornil(L, 6)) args.transfer = aes_octet_arg(L, 6, "FSP key transfer");
+	if(!lua_isnoneornil(L, 7)) args.payload = aes_octet_arg(L, 7, "FSP payload");
+	args.supplied_session = !lua_isnoneornil(L, 8);
+	args.discard_legacy_draw = lua_toboolean(L, 9);
+	if(args.supplied_session && (args.operation == FSP_DECODE_MESSAGE || args.transfer))
+		return luaL_error(L, "FSP operation does not accept a session");
+	if((args.operation == FSP_DECODE_MESSAGE && !args.transfer) ||
+	   (args.operation != FSP_DECODE_MESSAGE && args.transfer && !args.payload))
+		return luaL_error(L, "FSP key transfer requires its matching message");
+	lua_settop(L, 9); /* Keep optional borrowed arguments below any output userdata. */
+	args.output = o_new(L, ZEN_FSP_SESSION_BYTES);
+	if(!args.output) return luaL_error(L, "Could not allocate FSP output");
+	if(args.operation == FSP_ENCODE_MESSAGE) {
+		args.output_transfer = o_new(L, ZEN_FSP_SESSION_BYTES);
+		if(!args.output_transfer) return luaL_error(L, "Could not allocate FSP key transfer");
+	}
+	const struct zen_keyring_fsp_operation operation = {
+		sizeof(struct fsp_workspace), args.operation == FSP_DECODE_MESSAGE, fsp_process_key
+	};
+	if(zen_keyring_ref_run_fsp(L, 1, 8, &operation, &args) != ZEN_KEYRING_OK) {
+		if(args.auth_failure == FSP_AUTH_MESSAGE) return luaL_error(L, "Invalid authentication of fsp ciphertext");
+		if(args.auth_failure == FSP_AUTH_RESPONSE) return luaL_error(L, "Invalid authentication of fsp response");
+		return luaL_error(L, "Guarded FSP operation failed");
+	}
+	return args.output_transfer ? 2 : 1;
 }
 
 static int aes_ctr_process(lua_State *L) {
@@ -222,7 +426,7 @@ static int aes_decrypt(lua_State *L) {
 
 int luaopen_aes(lua_State *L) {
 	const struct luaL_Reg aes_class[] = {
-		{"new", aes_new},
+		{"new", aes_new}, {"fsp", aes_fsp_process},
 		{NULL, NULL}
 	};
 	const struct luaL_Reg aes_methods[] = {

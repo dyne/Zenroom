@@ -68,6 +68,8 @@ end
 -- @param sk 32-byte OCTET secret key
 -- @return 32-byte OCTET x-only public key
 function schnorr.pubgen(sk)
+   local guarded = S.bip340_guarded_public(sk)
+   if guarded then return guarded end
    if iszen(type(sk)) then sk = sk:octet() end
    if #sk ~= 32 then fail("secret key must be 32 bytes") end
    if not S.bip340_seckey_valid(sk) then
@@ -117,6 +119,8 @@ end
 -- @param aux_rand optional 32-byte OCTET auxiliary randomness (default: zeros)
 -- @return 64-byte OCTET signature
 function schnorr.sign(sk, m, aux_rand)
+   local guarded = S.bip340_guarded_sign(sk, m, aux_rand)
+   if guarded then return guarded end
    if iszen(type(sk)) then sk = sk:octet() end
    if iszen(type(m)) then m = m:octet() end
 

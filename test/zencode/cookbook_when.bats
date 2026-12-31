@@ -352,33 +352,35 @@ When I set 'myNewlyCreatedBase64' to 'SGVsbG8gV29ybGQh' as 'base64'
 When I set 'myNewlytCreatedNumber' to '42' as 'number'
 When I set 'myNewlyCreatedNumberInBaseSomething' to '42' base '16'
 
-# CREATE KEYRING
-# Keys inside keyrings can be created from a random seed or from a known seed
+# DERIVE PUBLIC KEYS FROM THREE PRIVATE KEY SOURCES
+# The imported keyring belongs to the identity declared in Given.
+When I create the ecdh public key
+And I rename the 'ecdh public key' to 'publicFromGivenKeyring'
+When I remove the 'keyring'
 
-# Below is the standard keyring generation statement, which uses a random seed
-# The random seed can in fact be passed to Zenroom and last for the whole 
-# smart contract execution session, via the "config" parameter. 
-# Note that, in order to create a keyring, you'll need to declare the identity of the script
-# executor, which is done in the Given phase
-
-# Note: we're renaming the created keyrings exclusively cause we're generating 2 keyringss 
-# in the same script, so the second would overwrite the first. In reality you never want to 
-# rename a keyring, as its schema is hardcoded in Zenroom and cryptographically it doesn't make sense
-# to use more than one keyring in the same script.
-When I rename the 'keyring' to 'GivenKeyring'
+# Generate a key with the configured RNG and retire it after use.
 When I create the ecdh key
-and I rename the 'keyring' to 'keyringFromRandom'
+And I create the ecdh public key
+And I rename the 'ecdh public key' to 'publicFromRandom'
+When I remove the 'keyring'
 
-# Below is a statement to create a keyring from a known seed.
-# The seed has to be passed to Zenroom via a string, that can have an arbitrary size
+# Use the original string input as the seed for the last key.
 When I create the ecdh key with secret 'myThirteenStringPassword'
-and I rename the 'keyring' to 'keyringFromSeed'
+And I create the ecdh public key
+And I rename the 'ecdh public key' to 'publicFromSeed'
 
 Then print all data
 EOF
     cat $R/docs/examples/zencode_cookbook/$SUBDOC/whenCompleteScriptGiven.zen \
 	$R/docs/examples/zencode_cookbook/$SUBDOC/whenCompleteScriptPart2.zen \
 	| zexe when2.zen myLargeNestedObjectWhen.json
+    jq -e '([.publicFromGivenKeyring, .publicFromRandom, .publicFromSeed] |
+        all(type == "string" and length > 0) and (unique | length == 3)) and
+        (has("keyring") or has("GivenKeyring") or has("keyringFromRandom") or
+         has("keyringFromSeed") or has("myThirteenStringPassword") | not)' "$TMP/out" >/dev/null
+    jq -e '.publicFromGivenKeyring == "BDDuiMyAjIu8tE3pGSccJcwLYFGWvo3zUAyazLgTlZyEYOePoj+/UnpMwV8liM8mDobgd/2ydKhS5kLiuOOW6xw=" and
+        .publicFromRandom == "BHStOLtRnUjPbQ5/sO24F7iRWwGeAoA4u0K2Tu69f0LH8Gz359p4mXUIGJTXze6WO3n+q76ztL3HESqGMw0BPjw=" and
+        .publicFromSeed == "BPyQqw43bQsh4Pc/qLf0spdM5kQ8ZZz5b7dVCr1QFMSm5RFIjT1Q5OX8HYucMsGwwfoqoQzK0OrgnVTbn43RohI="' "$TMP/out" >/dev/null
     save_output whenCompleteOutputPart2.json
 }
 

@@ -752,10 +752,81 @@ local guarded_given <const> = {
    ["my '' named by ''"] = 'my_by_name',
 }
 
--- This pass reads only the parsed Given contract. The native input scanner
--- resolves selectors that refer to names supplied by the caller.
+local source_encodings <const> = {string = 1, base64 = 2, base58 = 3, hex = 4, integer = 5}
+local fsp_input_encodings <const> = {
+   url64 = 6, binary = 7, base32 = 8, base32crockford = 9, base32crockford_cs = 10
+}
+local key_producers <const> = {
+   bbs = true, bbs_shake = true, bitcoin = true, credential = true, ecdh = true,
+   eddsa = true, es256 = true, ethereum = true, fsp = true, mayo = true, reflow = true,
+   schnorr = true, testnet = true,
+}
+
+local public_key_sources <const> = {
+   bbs = true, bbs_shake = true, dilithium = true, eddsa = true, es256 = true,
+   kyber = true, mayo = true, mldsa44 = true, mlkem512 = true, ntrup = true, rsa = true, schnorr = true,
+}
+
+local function key_source_names()
+   local watched, loops = {}, {}
+   for _, statement in ipairs(AST) do
+      local pattern, args = statement.pattern, statement.args
+      if statement.f then
+         local aliases = {}
+         local prefix
+         if pattern == "'' in ''" then
+            aliases[uscore(args[1])] = uscore(args[2])
+         elseif pattern == "value prefix '' at same position in arrays '' and ''"
+            or pattern == "value prefix '' across arrays '' and ''" then
+            for i = 2, 3 do
+               aliases[uscore(args[1] .. args[i])] = uscore(args[i])
+            end
+         elseif pattern == "value prefix '' at same position in arrays ''"
+            or pattern == "value prefix '' across arrays ''" then
+            prefix = uscore(args[1])
+         end
+         table.insert(loops, {aliases = aliases, prefix = prefix})
+      elseif statement.ef then
+         table.remove(loops)
+      elseif pattern then
+         local type_name = pattern:match("^create (.+) key with secret key ''$")
+            or pattern:match("^create (.+) key with secret ''$")
+         local pub_type = pattern:match("^create (.+) public key with secret key ''$")
+         if (type_name and key_producers[uscore(type_name)]) or
+            (pub_type and public_key_sources[uscore(pub_type)]) then
+            local name = uscore(args[1])
+            local collection
+            for i = #loops, 1, -1 do
+               local loop = loops[i]
+               collection = loop.aliases[name]
+               local prefix = loop.prefix
+               if not collection and prefix and #name > #prefix
+                  and name:sub(1, #prefix) == prefix then
+                  collection = name:sub(#prefix + 1)
+               end
+               if collection then break end
+            end
+            watched[collection or name] = collection and 'array' or 'scalar'
+         end
+      end
+   end
+   return watched
+end
+
+local function source_name(kind, args)
+   if kind == 'named' or kind == 'named_in' or kind == 'my_named' then return args[2] end
+   if kind == 'path' then
+      local parts = strtok(args[2], CONF.path.separator)
+      return parts[#parts]
+   end
+   if kind ~= 'by_name' and kind ~= 'by_name_in' and kind ~= 'my_by_name' then return args[1] end
+end
+
+-- Recognize private destinations before decoding their input objects.
+-- Dynamic selectors for keyring schemas are resolved by the native scanner.
 function ZEN:keyring_input_plan()
    local routes, steps = {}, {}
+   local watched, matched = key_source_names(), {}
    local actor, actor_from, actor_scope, actor_schema
    local keyring_schema <const> = self.schemas.keyring
    for _, statement in ipairs(AST) do
@@ -766,13 +837,21 @@ function ZEN:keyring_input_plan()
          local is_keyring = schema == 'keyring' or (keyring_schema and direct == keyring_schema)
          local collection = keyring_schema and schema and not direct
             and self:input_collection_schema(schema) == keyring_schema
+         local kind = guarded_given[pattern]
+         local declared_name = kind and source_name(kind, args)
+         local source = declared_name and watched[uscore(declared_name)]
+         local fsp_dynamic = (kind == 'by_name' or kind == 'by_name_in' or kind == 'my_by_name')
+            and self.schemas.fsp_session and not is_keyring and schema ~= 'fsp_session'
+            and (source_encodings[schema] or fsp_input_encodings[schema])
+         local fsp_session = kind and (schema == 'fsp_session' or fsp_dynamic
+            or (declared_name and uscore(declared_name) == 'fsp_session' and self.schemas.fsp_session))
+         assert(not fsp_session or not source, 'FSP session cannot also be a key source')
          if pattern == "am ''" then
             actor, actor_from, actor_scope, actor_schema = args[1], nil, nil, nil
          elseif pattern == "my name is in '' named ''" or pattern == "my name is in '' named '' in ''" then
             assert(not is_keyring and not collection, 'Unsupported guarded keyring actor selector')
             actor, actor_schema, actor_from, actor_scope = nil, args[1], args[2], args[3]
-         elseif is_keyring then
-            local kind = guarded_given[pattern]
+         elseif is_keyring or source or fsp_session then
             assert(kind, 'Unsupported guarded keyring selector')
             local route
             if kind == 'bare' then
@@ -802,12 +881,30 @@ function ZEN:keyring_input_plan()
             assert(#route > 0, 'Empty guarded keyring path')
             route.validate_only = pattern == "'' is valid" or pattern == "my '' is valid"
             route.grouped = pattern == "'' from ''"
+            if fsp_session then
+               local encoding = schema == 'fsp_session' and CONF.input.encoding.encoding or schema
+               route.source = assert(source_encodings[encoding] or fsp_input_encodings[encoding],
+                                     'Unsupported guarded FSP session encoding')
+               route.source_actor = kind == 'my' or kind == 'my_named' or kind == 'my_by_name'
+               route.fsp_session = true
+               route.fsp_dynamic = fsp_dynamic and true or nil
+            elseif source then
+               local encoding = source == 'array' and schema:match('^(%w+)_array$') or schema
+               route.source = assert(source_encodings[encoding], 'Unsupported guarded key source encoding')
+               route.source_array = source == 'array'
+               route.source_actor = kind == 'my' or kind == 'my_named'
+               local name = uscore(declared_name)
+               matched[name] = matched[name] or not route.validate_only
+            end
             table.insert(routes, route)
             steps[statement.id] = #routes
          elseif collection then
             error('Unsupported guarded keyring collection')
          end
       end
+   end
+   for name in pairs(watched) do
+      assert(matched[name], 'No guarded key source declaration for ' .. name)
    end
    return routes, steps, {
       literal = actor,
@@ -823,7 +920,12 @@ function ZEN:run(filtered_input)
    self.input_has_keyring = filtered_input and filtered_input.redacted or nil
    local guarded_steps = filtered_input and filtered_input.steps
    local guarded_present = filtered_input and filtered_input.present
+   local guarded_active = filtered_input and filtered_input.active
+   local guarded_routes = filtered_input and filtered_input.routes
+   local key_discovery = {}
    local export_steps = filtered_input and filtered_input.exports
+   local private_literal = filtered_input and filtered_input.private_literal
+   local private_jwk = filtered_input and filtered_input.private_jwk
    local selected_exports = 0
    local max_statements = tonumber(CONF.parser.max_statements) or 1000000
    local executed_statements = 0
@@ -866,6 +968,7 @@ function ZEN:run(filtered_input)
 
    -- convert all spaces in keys to underscore
    IN = IN_uscore(IN)
+   ZEN.keyring_heap_check()
 
 	-- EXEC zencode
 	for x in AST_iterator() do
@@ -893,12 +996,26 @@ function ZEN:run(filtered_input)
 		local ok, err
 		local guarded_route = guarded_steps and guarded_steps[x.id]
 		local export_operation = export_steps and export_steps[x]
-		if guarded_route then
+		if guarded_route and (guarded_active & (1 << (guarded_route - 1))) ~= 0 then
 			ok = not CONF.missing.fatal or (guarded_present & (1 << (guarded_route - 1))) ~= 0
 			err = 'Guarded keyring input is missing'
-		elseif export_operation then
+			if ok and CONF.exec.scope == 'given' then
+				local route = guarded_routes[guarded_route]
+				local name = route.fsp_dynamic and 'fsp_session' or uscore(route[#route])
+				local schema = x.args[1]
+				key_discovery[name] = {encoding = 'complex', zentype = 'e', name = name,
+					schema = schema, root = #route > 1 and uscore(route[1]) or nil}
+				if (guarded_present & (1 << (guarded_route - 1))) == 0 then
+					key_discovery[name].missing = true
+				end
+			end
+		elseif luatype(export_operation) == 'number' then
 			selected_exports = selected_exports | export_operation
 			ok = true
+		elseif export_operation and private_literal(export_operation, WHO) then
+			ok = true
+		elseif private_jwk and x.pattern and x.pattern:match('^create jwk of .+ public key with private key$') then
+			ok, err = private_jwk(x.hook, x)
 		else
 			ok, err = pcall(x.hook, table.unpack(x.args))
 		end
@@ -907,6 +1024,7 @@ function ZEN:run(filtered_input)
 			runtime_error(x, msg)
 			fatal({msg=msg, linenum=x.linenum}) -- traceback print inside
 		end
+		ZEN.keyring_heap_check()
 		-- give a notice about the CACHE being used
 		-- TODO: print it in debug
 		if #CACHE > 0 then xxx('Contract CACHE is in use') end
@@ -914,9 +1032,13 @@ function ZEN:run(filtered_input)
 	end
    -- PRINT output
    self:ftrace('--- Zencode execution completed')
-   if selected_exports ~= 0 then
+   if selected_exports ~= 0 or ZEN.keyring_pending_output() then
 	  assert(type(OUT) == 'table', 'Guarded keyring export needs a JSON object')
-	  return selected_exports, JSON.encode(OUT), not not CONF.output.sorting
+	  if (selected_exports & 2) ~= 0 and WHO and luatype(OUT[WHO]) == 'table' and next(OUT[WHO]) == nil then
+		 -- The native sink creates the actor object when it has no public members.
+		 OUT[WHO] = nil
+	  end
+	  return selected_exports, JSON.encode(OUT), not not CONF.output.sorting, CONF.output.encoding.name
    end
    if CONF.exec.scope == 'full' then
 	  if type(OUT) == 'table' then
@@ -932,6 +1054,7 @@ function ZEN:run(filtered_input)
 		 print(OUT)
 	  end
    elseif CONF.exec.scope == 'given' then
+	  for name, codec in pairs(key_discovery) do CODEC[name] = codec end
 	  print(JSON.encode({CODEC = CODEC}))
 	  ZEN:debug(true) -- J64 HEAP and TRACE without input values
    end
@@ -1098,7 +1221,8 @@ function have(obj) -- accepts arrays for depth checks
 end
 function empty(obj)
 	-- convert all spaces to underscore in argument
-	if ACK[uscore(obj)] then
+	local name = uscore(obj)
+	if ACK[name] or ZEN.keyring_kem_ref(name, WHO and uscore(WHO), true) then
 		error('Cannot overwrite existing object: ' .. obj, 2)
 	end
 end

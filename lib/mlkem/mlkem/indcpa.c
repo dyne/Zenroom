@@ -27,6 +27,7 @@
 #define mlk_pack_ciphertext MLK_ADD_LEVEL(mlk_pack_ciphertext)
 #define mlk_unpack_ciphertext MLK_ADD_LEVEL(mlk_unpack_ciphertext)
 #define mlk_matvec_mul MLK_ADD_LEVEL(mlk_matvec_mul)
+#define mlk_pack_computed_keypair MLK_ADD_LEVEL(mlk_pack_computed_keypair)
 /* End of level namespacing */
 
 /*************************************************
@@ -317,6 +318,70 @@ __contract__(
   }
 }
 
+static void mlk_pack_computed_keypair(uint8_t pk[MLKEM_INDCPA_PUBLICKEYBYTES],
+        uint8_t sk[MLKEM_INDCPA_SECRETKEYBYTES], const uint8_t *publicseed,
+        const mlk_polyvec a[MLKEM_K], mlk_polyvec *e, mlk_polyvec *pkpv,
+        mlk_polyvec *skpv, mlk_polyvec_mulcache *skpv_cache)
+{
+  mlk_polyvec_ntt(skpv);
+  mlk_polyvec_ntt(e);
+  mlk_polyvec_mulcache_compute(skpv_cache, skpv);
+  mlk_matvec_mul(pkpv, a, skpv, skpv_cache);
+  mlk_polyvec_tomont(pkpv);
+  mlk_polyvec_add(pkpv, e);
+  mlk_polyvec_reduce(pkpv);
+  mlk_polyvec_reduce(skpv);
+  mlk_pack_sk(sk, skpv);
+  mlk_pack_pk(pk, pkpv, publicseed);
+}
+
+#if MLKEM_K == 2
+struct mlk_keygen_workspace
+{
+  MLK_ALIGN uint8_t seed[2 * MLKEM_SYMBYTES];
+  MLK_ALIGN uint8_t input[MLKEM_SYMBYTES + 1];
+  MLK_ALIGN uint8_t noise[MLKEM_ETA1 * MLKEM_N / 4];
+  MLK_ALIGN uint64_t sponge[25];
+  mlk_polyvec e, pkpv, skpv;
+  mlk_polyvec_mulcache skpv_cache;
+};
+
+MLK_INTERNAL_API
+size_t mlk_indcpa_keypair_workspace_bytes(void)
+{
+  return sizeof(struct mlk_keygen_workspace) + MLK_DEFAULT_ALIGN - 1;
+}
+
+MLK_INTERNAL_API
+void mlk_indcpa_keypair_workspace(uint8_t pk[MLKEM_INDCPA_PUBLICKEYBYTES],
+        uint8_t sk[MLKEM_INDCPA_SECRETKEYBYTES], const uint8_t coins[MLKEM_SYMBYTES],
+        void *workspace)
+{
+  uintptr_t aligned = ((uintptr_t)workspace + MLK_DEFAULT_ALIGN - 1) &
+                      ~(uintptr_t)(MLK_DEFAULT_ALIGN - 1);
+  struct mlk_keygen_workspace *work = (struct mlk_keygen_workspace *)aligned;
+  const uint8_t *publicseed = work->seed;
+  const uint8_t *noiseseed = work->seed + MLKEM_SYMBYTES;
+  mlk_polyvec a[MLKEM_K];
+
+  memcpy(work->input, coins, MLKEM_SYMBYTES);
+  work->input[MLKEM_SYMBYTES] = MLKEM_K;
+  mlk_sha3_512_workspace(work->seed, work->input, sizeof(work->input), work->sponge);
+  MLK_CT_TESTING_DECLASSIFY(publicseed, MLKEM_SYMBYTES);
+  mlk_gen_matrix(a, publicseed, 0);
+
+  for (uint8_t i = 0; i < MLKEM_K; i++)
+  {
+    mlk_poly_getnoise_eta1_workspace(&work->skpv.vec[i], noiseseed, i,
+                                     work->input, work->noise, work->sponge);
+    mlk_poly_getnoise_eta1_workspace(&work->e.vec[i], noiseseed, MLKEM_K + i,
+                                     work->input, work->noise, work->sponge);
+  }
+  mlk_pack_computed_keypair(pk, sk, publicseed, a, &work->e, &work->pkpv,
+                            &work->skpv, &work->skpv_cache);
+}
+#endif
+
 MLK_INTERNAL_API
 void mlk_indcpa_keypair_derand(uint8_t pk[MLKEM_INDCPA_PUBLICKEYBYTES],
                                uint8_t sk[MLKEM_INDCPA_SECRETKEYBYTES],
@@ -367,19 +432,7 @@ void mlk_indcpa_keypair_derand(uint8_t pk[MLKEM_INDCPA_PUBLICKEYBYTES],
                             noiseseed, 4, 5, 6, 7);
 #endif
 
-  mlk_polyvec_ntt(&skpv);
-  mlk_polyvec_ntt(&e);
-
-  mlk_polyvec_mulcache_compute(&skpv_cache, &skpv);
-  mlk_matvec_mul(&pkpv, a, &skpv, &skpv_cache);
-  mlk_polyvec_tomont(&pkpv);
-
-  mlk_polyvec_add(&pkpv, &e);
-  mlk_polyvec_reduce(&pkpv);
-  mlk_polyvec_reduce(&skpv);
-
-  mlk_pack_sk(sk, &skpv);
-  mlk_pack_pk(pk, &pkpv, publicseed);
+  mlk_pack_computed_keypair(pk, sk, publicseed, a, &e, &pkpv, &skpv, &skpv_cache);
 
   /* Specification: Partially implements
    * [FIPS 203, Section 3.3, Destruction of intermediate values] */
@@ -499,6 +552,74 @@ void mlk_indcpa_dec(uint8_t m[MLKEM_INDCPA_MSGBYTES],
   mlk_zeroize(&v, sizeof(v));
   mlk_zeroize(&sb, sizeof(sb));
 }
+
+#if MLKEM_K == 2
+struct mlk_indcpa_consumer
+{
+  MLK_ALIGN uint8_t input[MLKEM_SYMBYTES + 1];
+  MLK_ALIGN uint8_t noise[MLKEM_ETA1 * MLKEM_N / 4];
+  MLK_ALIGN uint64_t sponge[25];
+  mlk_polyvec sp, ep, b, skpv;
+  mlk_poly v, k, epp;
+  mlk_polyvec_mulcache cache;
+};
+
+MLK_INTERNAL_API
+size_t mlk_indcpa_consumer_bytes(void)
+{
+  return sizeof(struct mlk_indcpa_consumer);
+}
+
+MLK_INTERNAL_API
+void mlk_indcpa_enc_workspace(uint8_t *ct, const uint8_t *message, const uint8_t *pk,
+                               const uint8_t *coins, void *workspace)
+{
+  struct mlk_indcpa_consumer *work = workspace;
+  MLK_ALIGN uint8_t seed[MLKEM_SYMBYTES];
+  mlk_polyvec pkpv, at[MLKEM_K];
+
+  mlk_unpack_pk(&pkpv, seed, pk);
+  mlk_poly_frommsg(&work->k, message);
+  MLK_CT_TESTING_DECLASSIFY(seed, MLKEM_SYMBYTES);
+  mlk_gen_matrix(at, seed, 1);
+  for(unsigned i = 0; i < MLKEM_K; i++)
+  {
+    mlk_poly_getnoise_eta1_workspace(&work->sp.vec[i], coins, (uint8_t)i,
+                                     work->input, work->noise, work->sponge);
+    mlk_poly_getnoise_eta2_workspace(&work->ep.vec[i], coins, (uint8_t)(MLKEM_K + i),
+                                     work->input, work->noise, work->sponge);
+  }
+  mlk_poly_getnoise_eta2_workspace(&work->epp, coins, 2 * MLKEM_K,
+                                   work->input, work->noise, work->sponge);
+  mlk_polyvec_ntt(&work->sp);
+  mlk_polyvec_mulcache_compute(&work->cache, &work->sp);
+  mlk_matvec_mul(&work->b, at, &work->sp, &work->cache);
+  mlk_polyvec_basemul_acc_montgomery_cached(&work->v, &pkpv, &work->sp, &work->cache);
+  mlk_polyvec_invntt_tomont(&work->b);
+  mlk_poly_invntt_tomont(&work->v);
+  mlk_polyvec_add(&work->b, &work->ep);
+  mlk_poly_add(&work->v, &work->epp);
+  mlk_poly_add(&work->v, &work->k);
+  mlk_polyvec_reduce(&work->b);
+  mlk_poly_reduce(&work->v);
+  mlk_pack_ciphertext(ct, &work->b, &work->v);
+}
+
+MLK_INTERNAL_API
+void mlk_indcpa_dec_workspace(uint8_t *message, const uint8_t *ct, const uint8_t *sk, void *workspace)
+{
+  struct mlk_indcpa_consumer *work = workspace;
+  mlk_unpack_ciphertext(&work->b, &work->v, ct);
+  mlk_unpack_sk(&work->skpv, sk);
+  mlk_polyvec_ntt(&work->b);
+  mlk_polyvec_mulcache_compute(&work->cache, &work->b);
+  mlk_polyvec_basemul_acc_montgomery_cached(&work->k, &work->skpv, &work->b, &work->cache);
+  mlk_poly_invntt_tomont(&work->k);
+  mlk_poly_sub(&work->v, &work->k);
+  mlk_poly_reduce(&work->v);
+  mlk_poly_tomsg(message, &work->v);
+}
+#endif
 
 /* To facilitate single-compilation-unit (SCU) builds, undefine all macros.
  * Don't modify by hand -- this is auto-generated by scripts/autogen. */

@@ -375,6 +375,11 @@ static void check_ingress_globals(lua_State *L) {
 static void check_ingress_parser(lua_State *L, int snapshot) {
 	static const char *const fields[][4] = {
 		{"ZEN"}, {"ZEN", "begin"}, {"ZEN", "parse"}, {"ZEN", "run"}, {"ZEN", "keyring_input_plan"}, {"debug"},
+		{"ZEN", "keyring_init"}, {"ZEN", "keyring_create"}, {"ZEN", "keyring_lookup"},
+		{"ZEN", "keyring_source_count"}, {"ZEN", "keyring_source_ref"}, {"ZEN", "keyring_cursor"}, {"ZEN", "keyring_retire"},
+		{"ZEN", "keyring_record_private_jwk"}, {"ZEN", "keyring_pending_output"},
+		{"ZEN", "keyring_rename_private_jwk"}, {"ZEN", "keyring_heap_check"},
+		{"JSON", "encode"}, {"JSON", "raw_encode"}, {"INSPECT", "process"},
 		{"ZEN", "input_collection_schema"},
 		{"normalize_zencode_statement"}, {"parse_prefix"}, {"uscore"}, {"trim"}, {"strtok"},
 		{"ipairs"}, {"pairs"}, {"type"}, {"luatype"}, {"tonumber"}, {"pcall"}, {"assert"},
@@ -433,7 +438,7 @@ static void check_ingress_parser(lua_State *L, int snapshot) {
 int zen_guarded_pcall(lua_State *L, int nargs, int nresults) {
 	static const char *const restricted[] = {
 		"getregistry", "getlocal", "setlocal", "getupvalue",
-		"setupvalue", "upvaluejoin", "sethook", "setmetatable",
+		"setupvalue", "upvaluejoin", "sethook", "setmetatable", "setuservalue",
 	};
 	int chunk = lua_gettop(L) - nargs;
 	lua_getglobal(L, "debug");
@@ -500,6 +505,7 @@ static unsigned int push_export_steps(lua_State *L) {
 	if(lua_getglobal(L, "AST") != LUA_TTABLE)
 		luaL_error(L, "Guarded Zencode is missing its parsed contract");
 	int ast = lua_gettop(L);
+	zen_keyring_bind_jwk_steps(L, ast);
 	const size_t count = lua_rawlen(L, ast);
 	lua_newtable(L);
 	int authorized = lua_gettop(L);
@@ -509,20 +515,31 @@ static unsigned int push_export_steps(lua_State *L) {
 		const char *section = route_field(L, "section");
 		const char *pattern = route_field(L, "pattern");
 		unsigned int operation = 0;
+		const char *literal = NULL;
+		bool mine = false;
 		if(section && !strncmp(section, "then", 4) && pattern) {
 			if(!strcmp(pattern, "print keyring")) operation = ZEN_KEYRING_PRINT;
 			if(!strcmp(pattern, "print my keyring")) operation = ZEN_KEYRING_PRINT_MY;
 			if(!strcmp(pattern, "print ''") || !strcmp(pattern, "print my ''")) {
+				mine = !strcmp(pattern, "print my ''");
 				const char *source = route_field(L, "source");
-				const char *literal = source ? strchr(source, '\'') : NULL;
+				literal = source ? strchr(source, '\'') : NULL;
+				const char *end = literal ? strchr(literal + 1, '\'') : NULL;
+				if(!end || end[1] || end == literal + 1) literal = NULL;
 				if(literal && !strcmp(literal, "'keyring'"))
-					operation = !strcmp(pattern, "print ''") ? ZEN_KEYRING_PRINT : ZEN_KEYRING_PRINT_MY;
+					operation = mine ? ZEN_KEYRING_PRINT_MY : ZEN_KEYRING_PRINT;
 			}
 		}
 		if(operation) {
 			operations |= operation;
 			lua_pushvalue(L, -1);
 			lua_pushinteger(L, operation);
+			lua_rawset(L, authorized);
+		} else if(literal && !mine) {
+			lua_pushvalue(L, -1);
+			lua_getfield(L, -2, "args");
+			lua_rawgeti(L, -1, 1);
+			lua_remove(L, -2);
 			lua_rawset(L, authorized);
 		}
 		lua_pop(L, 1);
@@ -580,6 +597,18 @@ static void push_ingress(lua_State *L, struct zen_exec_args *args) {
 		routes[i].pickin = route_flag(L, "pickin");
 		routes[i].validate_only = route_flag(L, "validate_only");
 		routes[i].grouped = route_flag(L, "grouped");
+		lua_getfield(L, -1, "source");
+		if(!lua_isnil(L, -1)) {
+			lua_Integer source = luaL_checkinteger(L, -1);
+			if(source < ZEN_SOURCE_STRING || source > ZEN_SOURCE_BASE32_CROCKFORD_CS)
+				luaL_error(L, "Invalid guarded key source encoding");
+			routes[i].source = (enum zen_keyring_source_encoding)source;
+		}
+		lua_pop(L, 1);
+		routes[i].source_array = route_flag(L, "source_array");
+		routes[i].source_actor = route_flag(L, "source_actor");
+		routes[i].fsp_session = route_flag(L, "fsp_session");
+		routes[i].fsp_dynamic = route_flag(L, "fsp_dynamic");
 		lua_pop(L, 1);
 	}
 	const struct zen_keyring_request_inputs *input = args->inputs;
@@ -593,20 +622,18 @@ static void push_ingress(lua_State *L, struct zen_exec_args *args) {
 	}
 	unsigned int operations = push_export_steps(L);
 	int export_steps = lua_gettop(L);
-	if(operations) {
-		lua_pushvalue(L, actor_description);
-		luaL_checktype(L, -1, LUA_TTABLE);
-		const char *literal = route_field(L, "literal");
-		const char *source = route_field(L, "source");
-		const char *scope = route_field(L, "scope");
-		bool actor_specified = route_flag(L, "specified");
-		char *actor = zen_keyring_select_export_actor(&args->ingress, literal, source, scope);
-		lua_pop(L, 1);
-		if(!zen_keyring_prepare_export(zen_get_context(L), operations, &input->egress, actor,
-					       actor_specified)) {
-			free(actor);
-			luaL_error(L, "Could not prepare guarded keyring export");
-		}
+	lua_pushvalue(L, actor_description);
+	luaL_checktype(L, -1, LUA_TTABLE);
+	const char *literal = route_field(L, "literal");
+	const char *source = route_field(L, "source");
+	const char *scope = route_field(L, "scope");
+	bool actor_specified = route_flag(L, "specified");
+	char *actor = zen_keyring_select_export_actor(&args->ingress, literal, source, scope);
+	lua_pop(L, 1);
+	if(!zen_keyring_prepare_request(zen_get_context(L), operations, &input->egress, actor,
+					actor_specified)) {
+		free(actor);
+		luaL_error(L, "Could not prepare guarded keyring request");
 	}
 	lua_createtable(L, ZEN_INPUT_COUNT, 0);
 	for(size_t i = 0; i < ZEN_INPUT_COUNT; i++) {
@@ -618,10 +645,15 @@ static void push_ingress(lua_State *L, struct zen_exec_args *args) {
 	lua_setfield(L, -2, "redacted");
 	lua_pushinteger(L, args->ingress.present);
 	lua_setfield(L, -2, "present");
+	lua_pushinteger(L, args->ingress.active);
+	lua_setfield(L, -2, "active");
 	lua_pushvalue(L, statements);
 	lua_setfield(L, -2, "steps");
+	lua_pushvalue(L, declarations);
+	lua_setfield(L, -2, "routes");
 	lua_pushvalue(L, export_steps);
 	lua_setfield(L, -2, "exports");
+	zen_keyring_bind_output_dispatch(L, -1);
 	zen_keyring_ingress_release(&args->ingress);
 	lua_replace(L, top + 1);
 	lua_settop(L, top + 1);
@@ -653,6 +685,7 @@ static int zen_exec_pmain(lua_State *L) {
 		struct zen_keyring_identity identity;
 		if(!zen_keyring_import_ready(zen_get_context(L), &identity))
 			return luaL_error(L, "Guarded Zencode input requires an eligible VM");
+		lua_zenheapguard(L, 1);
 		check_ingress_globals(L);
 		ingress_snapshot = lua_gettop(L) + 1;
 		check_ingress_parser(L, 0);
@@ -722,9 +755,11 @@ static int zen_exec_protected(zenroom_t *Z, const char *script, bool zencode,
 		if(take_exec_args(L) && !inputs) restore_exec_callbacks(L, &args);
 	}
 	/* Lua non-local errors return here before any error reporting or reuse. */
+	if(inputs) lua_zenheapguard(L, 0);
 	free(args.route_path);
 	zen_keyring_ingress_release(&args.ingress);
 	zen_keyring_request_cleanup(Z);
+	if(inputs) zen_keyring_clear_jwk_state(L);
 	if(inputs && args.gc_running >= 0) {
 		lua_sethook(L, args.hook, args.hook_mask, args.hook_count);
 		if(args.gc_running) lua_gc(L, LUA_GCRESTART);
@@ -750,13 +785,27 @@ HEDLEY_NON_NULL(1)
 int zen_exec_zencode(zenroom_t *ZZ, const char *script) {
 	HEDLEY_ASSUME(ZZ!=NULL);
 	HEDLEY_ASSUME(ZZ->lua!=NULL);
-	return zen_exec_protected(ZZ, script, true, NULL);
+	return zen_exec_zencode_inputs(ZZ, script, NULL, NULL, NULL, NULL);
+}
+
+int zen_exec_zencode_inputs(zenroom_t *Z, const char *script, const char *keys,
+			    const char *data, const char *extra, const char *prelude) {
+	const struct zen_keyring_request_inputs request = {
+		.raw = { [ZEN_INPUT_KEYS] = keys && *keys ? keys : NULL,
+			 [ZEN_INPUT_DATA] = data && *data ? data : NULL,
+			 [ZEN_INPUT_EXTRA] = extra && *extra ? extra : NULL },
+		.prelude = prelude,
+		.egress = { .allow = true }
+	};
+	return zen_exec_zencode_ingress(Z, script, &request);
 }
 
 int zen_exec_zencode_ingress(zenroom_t *Z, const char *script,
 			     const struct zen_keyring_request_inputs *inputs) {
 	if(!Z || !Z->lua || !inputs) return ERR_GENERIC;
-	return zen_exec_protected(Z, script, true, inputs);
+	struct zen_keyring_request_inputs policy = *inputs;
+	if(Z->keyring_export_disabled) policy.egress.allow = false;
+	return zen_exec_protected(Z, script, true, &policy);
 }
 
 int protect_exec_lua(lua_State *L) {
@@ -866,16 +915,12 @@ int zencode_exec(const char *script, const char *conf, const char *keys, const c
 	x = context ? (context[0] == '\0') ? NULL : context : NULL;
 	_resolve_context_mode(x, &x, &side);
 
-	zenroom_t *Z = zen_init_extra(c, k, d, e, x);
+	zenroom_t *Z = zen_init_extra(c, NULL, NULL, NULL, x);
 	if (_check_zenroom_init(Z) != SUCCESS) return ERR_INIT;
 	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
-	if (side) {
-		if (_check_script_arg(Z, side) != SUCCESS) return ERR_INIT;
-		zen_exec_lua(Z, side);
-		if (Z->exitcode != SUCCESS) return _check_zenroom_result(Z);
-	}
+	if (side && _check_script_arg(Z, side) != SUCCESS) return ERR_INIT;
 
-	zen_exec_zencode(Z, script);
+	zen_exec_zencode_inputs(Z, script, k, d, e, side);
 	return( _check_zenroom_result(Z) );
 }
 
@@ -910,7 +955,7 @@ int zencode_exec_tobuf(const char *script, const char *conf, const char *keys, c
 	x = context ? (context[0] == '\0') ? NULL : context : NULL;
 	_resolve_context_mode(x, &x, &side);
 
-	zenroom_t *Z = zen_init_extra(c, k, d, e, x);
+	zenroom_t *Z = zen_init_extra(c, NULL, NULL, NULL, x);
 	if (_check_zenroom_init(Z) != SUCCESS) return ERR_INIT;
 	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
 
@@ -919,12 +964,8 @@ int zencode_exec_tobuf(const char *script, const char *conf, const char *keys, c
 	Z->stdout_len = stdout_len;
 	Z->stderr_buf = stderr_buf;
 	Z->stderr_len = stderr_len;
-	if (side) {
-		if (_check_script_arg(Z, side) != SUCCESS) return ERR_INIT;
-		zen_exec_lua(Z, side);
-		if (Z->exitcode != SUCCESS) return _check_zenroom_result(Z);
-	}
-	zen_exec_zencode(Z, script);
+	if (side && _check_script_arg(Z, side) != SUCCESS) return ERR_INIT;
+	zen_exec_zencode_inputs(Z, script, k, d, e, side);
 	return( _check_zenroom_result(Z));
 }
 
@@ -956,16 +997,15 @@ int zenroom_exec_tobuf(const char *script, const char *conf, const char *keys, c
 
 int zencode_valid_input(const char *script, const char *conf, const char *keys, const char *data, const char *extra) {
 	(void)conf;
-	(void)extra;
 	const char *c = "scope=given";
 	const char *k = keys ? (keys[0] == '\0') ? NULL : keys : NULL;
 	const char *d = data ? (data[0] == '\0') ? NULL : data : NULL;
 
-	zenroom_t *Z = zen_init(c, k, d);
+	zenroom_t *Z = zen_init(c, NULL, NULL);
 	if (_check_zenroom_init(Z) != SUCCESS) return ERR_INIT;
 	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
 
-	zen_exec_zencode(Z, script);
+	zen_exec_zencode_inputs(Z, script, k, d, extra, NULL);
 	return( _check_zenroom_result(Z));
 }
 

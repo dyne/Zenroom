@@ -30,23 +30,21 @@ under the License.
 
 /* general purpose hash function w=hash(p|n|x|y) */
 /* pad or truncate ouput to length pad if pad!=0 */
-void ehashit(int sha,octet *p,int n,octet *x,octet *w,int pad)
+void AMCL_(ehashit_workspace)(int sha,octet *p,int n,octet *x,octet *w,int pad,AMCL_(hash_workspace) *work)
 {
     int i,c[4],hlen;
-    hash256 sha256;
-    hash512 sha512;
-    char hh[64];
+    char *hh=work->digest;
 
     switch (sha)
     {
     case SHA256:
-        HASH256_init(&sha256);
+        HASH256_init(&work->state.sha256);
         break;
     case SHA384:
-        HASH384_init(&sha512);
+        HASH384_init(&work->state.sha512);
         break;
     case SHA512:
-        HASH512_init(&sha512);
+        HASH512_init(&work->state.sha512);
         break;
     }
 
@@ -57,13 +55,13 @@ void ehashit(int sha,octet *p,int n,octet *x,octet *w,int pad)
         switch(sha)
         {
         case SHA256:
-            HASH256_process(&sha256,p->val[i]);
+            HASH256_process(&work->state.sha256,p->val[i]);
             break;
         case SHA384:
-            HASH384_process(&sha512,p->val[i]);
+            HASH384_process(&work->state.sha512,p->val[i]);
             break;
         case SHA512:
-            HASH512_process(&sha512,p->val[i]);
+            HASH512_process(&work->state.sha512,p->val[i]);
             break;
         }
     }
@@ -78,13 +76,13 @@ void ehashit(int sha,octet *p,int n,octet *x,octet *w,int pad)
             switch(sha)
             {
             case SHA256:
-                HASH256_process(&sha256,c[i]);
+                HASH256_process(&work->state.sha256,c[i]);
                 break;
             case SHA384:
-                HASH384_process(&sha512,c[i]);
+                HASH384_process(&work->state.sha512,c[i]);
                 break;
             case SHA512:
-                HASH512_process(&sha512,c[i]);
+                HASH512_process(&work->state.sha512,c[i]);
                 break;
             }
         }
@@ -94,13 +92,13 @@ void ehashit(int sha,octet *p,int n,octet *x,octet *w,int pad)
             switch(sha)
             {
             case SHA256:
-                HASH256_process(&sha256,x->val[i]);
+                HASH256_process(&work->state.sha256,x->val[i]);
                 break;
             case SHA384:
-                HASH384_process(&sha512,x->val[i]);
+                HASH384_process(&work->state.sha512,x->val[i]);
                 break;
             case SHA512:
-                HASH512_process(&sha512,x->val[i]);
+                HASH512_process(&work->state.sha512,x->val[i]);
                 break;
             }
         }
@@ -108,13 +106,13 @@ void ehashit(int sha,octet *p,int n,octet *x,octet *w,int pad)
     switch (sha)
     {
     case SHA256:
-        HASH256_hash(&sha256,hh);
+        HASH256_hash(&work->state.sha256,hh);
         break;
     case SHA384:
-        HASH384_hash(&sha512,hh);
+        HASH384_hash(&work->state.sha512,hh);
         break;
     case SHA512:
-        HASH512_hash(&sha512,hh);
+        HASH512_hash(&work->state.sha512,hh);
         break;
     }
 
@@ -137,6 +135,13 @@ void ehashit(int sha,octet *p,int n,octet *x,octet *w,int pad)
     return;
 }
 
+void ehashit(int sha,octet *p,int n,octet *x,octet *w,int pad)
+{
+    AMCL_(hash_workspace) work;
+    AMCL_(ehashit_workspace)(sha,p,n,x,w,pad,&work);
+}
+
+
 /* Hash octet p to octet w */
 void HASH(int sha,octet *p,octet *w)
 {
@@ -144,15 +149,14 @@ void HASH(int sha,octet *p,octet *w)
 }
 
 /* Calculate HMAC of m using key k. HMAC is tag of length olen */
-int AMCL_(HMAC)(int sha,octet *m,octet *k,int olen,octet *tag)
+int AMCL_(HMAC_WORKSPACE)(int sha,octet *m,octet *k,int olen,octet *tag,AMCL_(hmac_workspace) *work)
 {
     /* Input is from an octet m        *
      * olen is requested output length in bytes. k is the key  *
      * The output is the calculated tag */
     int hlen,b;
-    char h[128],k0[128];
-    octet H= {0,sizeof(h),h};
-    octet K0= {0,sizeof(k0),k0};
+    octet H= {0,sizeof(work->digest),work->digest};
+    octet K0= {0,sizeof(work->pad),work->pad};
 
     hlen=sha;
     if (hlen>32) b=128;
@@ -160,17 +164,17 @@ int AMCL_(HMAC)(int sha,octet *m,octet *k,int olen,octet *tag)
 
     if (olen<4 /*|| olen>hlen*/) return 0;
 
-    if (k->len > b) ehashit(sha,k,-1,NULL,&K0,0);
+    if (k->len > b) AMCL_(ehashit_workspace)(sha,k,-1,NULL,&K0,0,&work->hash);
     else            OCT_copy(&K0,k);
 
     OCT_jbyte(&K0,0,b-K0.len);
 
     OCT_xorbyte(&K0,0x36);
 
-    ehashit(sha,&K0,-1,m,&H,0);
+    AMCL_(ehashit_workspace)(sha,&K0,-1,m,&H,0,&work->hash);
 
     OCT_xorbyte(&K0,0x6a);   /* 0x6a = 0x36 ^ 0x5c */
-    ehashit(sha,&K0,-1,&H,&H,olen);
+    AMCL_(ehashit_workspace)(sha,&K0,-1,&H,&H,olen,&work->hash);
 
     OCT_empty(tag);
 
@@ -178,6 +182,13 @@ int AMCL_(HMAC)(int sha,octet *m,octet *k,int olen,octet *tag)
 
     return 1;
 }
+
+int AMCL_(HMAC)(int sha,octet *m,octet *k,int olen,octet *tag)
+{
+    AMCL_(hmac_workspace) work;
+    return AMCL_(HMAC_WORKSPACE)(sha,m,k,olen,tag,&work);
+}
+
 
 void KDF2(int sha,octet *z,octet *p,int olen,octet *key)
 {

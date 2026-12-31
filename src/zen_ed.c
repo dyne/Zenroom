@@ -24,6 +24,7 @@
 #include <zen_error.h>
 #include <lua_functions.h>
 #include <zen_octet.h>
+#include <zen_keyring_guard.h>
 #include <ed25519.h>
 
 /// <h1>Ed25519 signature scheme (ED)</h1>
@@ -79,7 +80,49 @@ static int ed_secgen(lua_State *L) {
 
  */
 
+struct ed_key_operation {
+	const octet *message;
+	octet *output;
+};
+
+static bool ed_guarded_key(void *context, const unsigned char *key, size_t length,
+			  const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct ed_key_operation *args = context;
+	(void)second;
+	if(length != sizeof(ed25519_secret_key) || second_len) return false;
+	if(args->message) {
+		ed25519_public_key pk;
+		ed25519_publickey_workspace(key, pk, scratch);
+		ed25519_sign_workspace((const unsigned char *)args->message->val, args->message->len,
+					key, pk, (unsigned char *)args->output->val, scratch);
+	} else {
+		ed25519_publickey_workspace(key, (unsigned char *)args->output->val, scratch);
+	}
+	return true;
+}
+
+static int ed_use_guarded_key(lua_State *L, bool sign) {
+	const struct zen_keyring_operation operation = {
+		1U << ZEN_KEYRING_EDDSA, ZEN_KEYRING_VALUE, ed25519_workspace_bytes(), ed_guarded_key
+	};
+	const size_t length = sign ? sizeof(ed25519_signature) : sizeof(ed25519_public_key);
+	octet *message = sign ? o_arg(L, 2) : NULL;
+	if(sign && !message) return luaL_error(L, "Could not allocate message");
+	octet *output = o_new(L, length);
+	enum zen_keyring_result result = ZEN_KEYRING_UNAVAILABLE;
+	if(output) {
+		struct ed_key_operation args = { message, output };
+		result = sign ? zen_keyring_ref_run(L, 1, &operation, &args) :
+				zen_keyring_ref_run_public(L, 1, &operation, &args);
+	}
+	o_free(L, message);
+	if(result != ZEN_KEYRING_OK) return luaL_error(L, "Guarded EdDSA operation failed (%d)", result);
+	output->len = length;
+	return 1;
+}
+
 static int ed_pubgen(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return ed_use_guarded_key(L, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	octet *pk = NULL, *sk = NULL;
@@ -115,6 +158,7 @@ end:
 
 
 static int ed_sign(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return ed_use_guarded_key(L, true);
 	BEGIN();
 	char *failed_msg = NULL;
 	octet *sk = NULL, *m = NULL, *sig = NULL;

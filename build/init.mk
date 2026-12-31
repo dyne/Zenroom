@@ -7,6 +7,7 @@ ZEN_SOURCES := src/zenroom.o src/zen_error.o src/lua_functions.o		\
     src/lua_modules.o src/lualibs_detected.o src/lua_shims.o			\
     src/encoding.o src/base58.o src/rmd160.o src/segwit_addr.o			\
     src/zen_memory.o src/zen_keyring_pool.o src/zen_keyring_guard.o src/zen_keyring_ingress.o src/zen_keyring_egress.o \
+    src/zen_keyring_curve_ops.o src/zen_keyring_producers.o							\
     src/mutt_sprintf.o src/varint.o src/zen_varint.o				\
     src/zen_io.o src/zen_parse.o src/zen_config.o src/zen_octet.o		\
     src/zen_ecp.o src/zen_ecp2.o src/zen_big.o src/zen_fp12.o			\

@@ -1,5 +1,6 @@
 #include "crypto_core_mult3sntrup761.h"
 #include "params.h"
+#include "keypair_workspace.h"
 
 
 #define int8 int8_t
@@ -11,11 +12,10 @@ static small F3_freeze(int16 x) {
     return (small) (x - 3 * ((10923 * x + 16384) >> 15));
 }
 
-int PQCLEAN_SNTRUP761_CLEAN_crypto_core_mult3sntrup761(unsigned char *outbytes, const unsigned char *inbytes, const unsigned char *kbytes) {
+int PQCLEAN_SNTRUP761_CLEAN_mult3_workspace(unsigned char *outbytes, const unsigned char *inbytes, const unsigned char *kbytes,
+        struct sntrup_mult3_workspace *work) {
     small *h = (void *) outbytes;
-    small f[p];
-    small g[p];
-    small fg[p + p - 1];
+    small *f = work->f, *g = work->g, *fg = work->fg;
     int16 result;
     int i, j;
 
@@ -54,4 +54,10 @@ int PQCLEAN_SNTRUP761_CLEAN_crypto_core_mult3sntrup761(unsigned char *outbytes, 
         h[i] = fg[i];
     }
     return 0;
+}
+
+int PQCLEAN_SNTRUP761_CLEAN_crypto_core_mult3sntrup761(unsigned char *out, const unsigned char *in,
+        const unsigned char *key) {
+    struct sntrup_mult3_workspace work;
+    return PQCLEAN_SNTRUP761_CLEAN_mult3_workspace(out, in, key, &work);
 }

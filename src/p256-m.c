@@ -544,11 +544,10 @@ static const m256_mod p256_n = {
  *
  * Note: as a memory area, z must be either equal to x or y, or not overlap.
  */
-static void m256_add(uint32_t z[8],
+static void m256_add_using(uint32_t z[8],
 		     const uint32_t x[8], const uint32_t y[8],
-		     const m256_mod *mod)
+		     const m256_mod *mod, uint32_t r[8])
 {
-	uint32_t r[8];
 	uint32_t carry_add = u256_add(z, x, y);
 	uint32_t carry_sub = u256_sub(r, z, mod->m);
 	/* Need to subract m if:
@@ -557,6 +556,14 @@ static void m256_add(uint32_t z[8],
 	uint32_t use_sub = carry_add | (1 - carry_sub);
 	u256_cmov(z, r, use_sub);
 }
+
+static void m256_add(uint32_t z[8], const uint32_t x[8], const uint32_t y[8],
+		     const m256_mod *mod)
+{
+	uint32_t scratch[8];
+	m256_add_using(z, x, y, mod, scratch);
+}
+
 
 /*
  * Modular addition mod p
@@ -581,11 +588,10 @@ static void m256_add_p(uint32_t z[8],
  *
  * Note: as a memory area, z must be either equal to x or y, or not overlap.
  */
-static void m256_sub(uint32_t z[8],
+static void m256_sub_using(uint32_t z[8],
 		     const uint32_t x[8], const uint32_t y[8],
-		     const m256_mod *mod)
+		     const m256_mod *mod, uint32_t r[8])
 {
-	uint32_t r[8];
 	uint32_t carry = u256_sub(z, x, y);
 	(void)u256_add(r, z, mod->m);
 	/* Need to add m if and only if x < y, that is carry == 1.
@@ -593,6 +599,14 @@ static void m256_sub(uint32_t z[8],
 	 * addition will have a carry as well, which cancels out. */
 	u256_cmov(z, r, carry);
 }
+
+static void m256_sub(uint32_t z[8], const uint32_t x[8], const uint32_t y[8],
+		     const m256_mod *mod)
+{
+	uint32_t scratch[8];
+	m256_sub_using(z, x, y, mod, scratch);
+}
+
 
 /*
  * Modular subtraction mod p
@@ -617,16 +631,15 @@ static void m256_sub_p(uint32_t z[8],
  *
  * Note: as a memory area, z may overlap with x or y.
  */
-static void m256_mul(uint32_t z[8],
+static void m256_mul_using(uint32_t z[8],
 		     const uint32_t x[8], const uint32_t y[8],
-		     const m256_mod *mod)
+		     const m256_mod *mod, uint32_t a[9])
 {
 	/*
 	 * Algorithm 14.36 in Handbook of Applied Cryptography with:
 	 * b = 2^32, n = 8, R = 2^256
 	 */
 	uint32_t m_prime = mod->ni;
-	uint32_t a[9];
 
 	for (unsigned i = 0; i < 9; i++)
 	{
@@ -650,6 +663,14 @@ static void m256_mul(uint32_t z[8],
 	uint32_t use_sub = carry_add | (1 - carry_sub); // see m256_add()
 	u256_cmov(z, a, 1 - use_sub);
 }
+
+static void m256_mul(uint32_t z[8], const uint32_t x[8], const uint32_t y[8],
+		     const m256_mod *mod)
+{
+	uint32_t scratch[9];
+	m256_mul_using(z, x, y, mod, scratch);
+}
+
 
 /*
  * Montgomery modular multiplication modulo p.
@@ -737,11 +758,16 @@ static void m256_prep(uint32_t z[8], const m256_mod *mod)
  * out: z_out = z_in / 2^256 mod m, in [0, m)
  * That is, z_in was z_actual * 2^256 mod m, and z_out is z_actual
  */
+static void m256_done_using(uint32_t z[8], const m256_mod *mod, uint32_t field[9])
+{
+	static const uint32_t one[8] = { 1 };
+	m256_mul_using(z, z, one, mod, field);
+}
+
 static void m256_done(uint32_t z[8], const m256_mod *mod)
 {
-	uint32_t one[8];
-	u256_set32(one, 1);
-	m256_mul(z, z, one, mod);
+	uint32_t field[9];
+	m256_done_using(z, mod, field);
 }
 
 /*
@@ -771,8 +797,8 @@ static void m256_set32(uint32_t z[8], uint32_t x, const m256_mod *mod)
  *
  * Note: as a memory area, z may overlap with x.
  */
-static void m256_inv(uint32_t z[8], const uint32_t x[8],
-		     const m256_mod *mod)
+static void m256_inv_using(uint32_t z[8], const uint32_t x[8],
+		     const m256_mod *mod, uint32_t bitval[8], uint32_t field[9])
 {
 	/*
 	 * Use Fermat's little theorem to compute x^-1 as x^(m-2).
@@ -783,7 +809,6 @@ static void m256_inv(uint32_t z[8], const uint32_t x[8],
 	 * Use plain right-to-left binary exponentiation;
 	 * branches are OK as the exponent is not a secret.
 	 */
-	uint32_t bitval[8];
 	u256_cmov(bitval, x, 1); /* copy x before writing to z */
 
 	m256_set32(z, 1, mod);
@@ -796,9 +821,9 @@ static void m256_inv(uint32_t z[8], const uint32_t x[8],
 		{
 			if ((limb & 1) != 0)
 			{
-				m256_mul(z, z, bitval, mod);
+				m256_mul_using(z, z, bitval, mod, field);
 			}
-			m256_mul(bitval, bitval, bitval, mod);
+			m256_mul_using(bitval, bitval, bitval, mod, field);
 			limb >>= 1;
 		}
 
@@ -809,6 +834,12 @@ static void m256_inv(uint32_t z[8], const uint32_t x[8],
 		limb = mod->m[i];
 	}
 }
+static void m256_inv(uint32_t z[8], const uint32_t x[8], const m256_mod *mod)
+{
+	uint32_t bitval[8], field[9];
+	m256_inv_using(z, x, mod, bitval, field);
+}
+
 
 /*
  * Import modular integer from bytes to Montgomery domain
@@ -961,18 +992,25 @@ static uint32_t point_check(const uint32_t x[8], const uint32_t y[8])
  *
  * Note: if z is 0 (that is, the input point is 0), x_out = y_out = 0.
  */
+static void point_to_affine_using(uint32_t x[8], uint32_t y[8], uint32_t z[8], struct p256_ladder_work *work)
+{
+	uint32_t *t = work->point[0];
+
+	m256_inv_using(z, z, &p256_p, work->point[1], work->field); /* z = z^-1 */
+
+	m256_mul_using(t, z, z, &p256_p, work->field); /* t = z^-2 */
+	m256_mul_using(x, x, t, &p256_p, work->field); /* x = x * z^-2 */
+
+	m256_mul_using(t, t, z, &p256_p, work->field); /* t = z^-3 */
+	m256_mul_using(y, y, t, &p256_p, work->field); /* y = y * z^-3 */
+}
+
 static void point_to_affine(uint32_t x[8], uint32_t y[8], uint32_t z[8])
 {
-	uint32_t t[8];
-
-	m256_inv(z, z, &p256_p); /* z = z^-1 */
-
-	m256_mul_p(t, z, z); /* t = z^-2 */
-	m256_mul_p(x, x, t); /* x = x * z^-2 */
-
-	m256_mul_p(t, t, z); /* t = z^-3 */
-	m256_mul_p(y, y, t); /* y = y * z^-3 */
+	struct p256_ladder_work work;
+	point_to_affine_using(x, y, z, &work);
 }
+
 
 /*
  * In-place point doubling in jacobian coordinates (Montgomery domain)
@@ -980,46 +1018,53 @@ static void point_to_affine(uint32_t x[8], uint32_t y[8], uint32_t z[8])
  * in: P_in = (x:y:z), must be on the curve
  * out: (x:y:z) = P_out = 2 * P_in
  */
-static void point_double(uint32_t x[8], uint32_t y[8], uint32_t z[8])
+static void point_double_using(uint32_t x[8], uint32_t y[8], uint32_t z[8], struct p256_ladder_work *work)
 {
 	/*
 	 * This is formula 6 from [CMO98], cited as complete in [RCB15] (table 1).
 	 * Notations as in the paper, except u added and t ommited (it's x3).
 	 */
-	uint32_t m[8], s[8], u[8];
+	uint32_t *m = work->point[0], *s = work->point[1], *u = work->point[2];
 
 	/* m = 3 * x^2 + a * z^4 = 3 * (x + z^2) * (x - z^2) */
-	m256_mul_p(s, z, z);
-	m256_add_p(m, x, s);
-	m256_sub_p(u, x, s);
-	m256_mul_p(s, m, u);
-	m256_add_p(m, s, s);
-	m256_add_p(m, m, s);
+	m256_mul_using(s, z, z, &p256_p, work->field);
+	m256_add_using(m, x, s, &p256_p, work->field);
+	m256_sub_using(u, x, s, &p256_p, work->field);
+	m256_mul_using(s, m, u, &p256_p, work->field);
+	m256_add_using(m, s, s, &p256_p, work->field);
+	m256_add_using(m, m, s, &p256_p, work->field);
 
 	/* s = 4 * x * y^2 */
-	m256_mul_p(u, y, y);
-	m256_add_p(u, u, u); /* u = 2 * y^2 (used below) */
-	m256_mul_p(s, x, u);
-	m256_add_p(s, s, s);
+	m256_mul_using(u, y, y, &p256_p, work->field);
+	m256_add_using(u, u, u, &p256_p, work->field); /* u = 2 * y^2 (used below) */
+	m256_mul_using(s, x, u, &p256_p, work->field);
+	m256_add_using(s, s, s, &p256_p, work->field);
 
 	/* u = 8 * y^4 (not named in the paper, first term of y3) */
-	m256_mul_p(u, u, u);
-	m256_add_p(u, u, u);
+	m256_mul_using(u, u, u, &p256_p, work->field);
+	m256_add_using(u, u, u, &p256_p, work->field);
 
 	/* x3 = t = m^2 - 2 * s */
-	m256_mul_p(x, m, m);
-	m256_sub_p(x, x, s);
-	m256_sub_p(x, x, s);
+	m256_mul_using(x, m, m, &p256_p, work->field);
+	m256_sub_using(x, x, s, &p256_p, work->field);
+	m256_sub_using(x, x, s, &p256_p, work->field);
 
 	/* z3 = 2 * y * z */
-	m256_mul_p(z, y, z);
-	m256_add_p(z, z, z);
+	m256_mul_using(z, y, z, &p256_p, work->field);
+	m256_add_using(z, z, z, &p256_p, work->field);
 
 	/* y3 = -u + m * (s - t) */
-	m256_sub_p(y, s, x);
-	m256_mul_p(y, y, m);
-	m256_sub_p(y, y, u);
+	m256_sub_using(y, s, x, &p256_p, work->field);
+	m256_mul_using(y, y, m, &p256_p, work->field);
+	m256_sub_using(y, y, u, &p256_p, work->field);
 }
+
+static void point_double(uint32_t x[8], uint32_t y[8], uint32_t z[8])
+{
+	struct p256_ladder_work work;
+	point_double_using(x, y, z, &work);
+}
+
 
 /*
  * In-place point addition in jacobian-affine coordinates (Montgomery domain)
@@ -1028,53 +1073,61 @@ static void point_double(uint32_t x[8], uint32_t y[8], uint32_t z[8])
  *     Q = (x2, y2), must be on the curve and not P_in or -P_in or 0
  * out: P_out = (x1:y1:z1) = P_in + Q
  */
-static void point_add(uint32_t x1[8], uint32_t y1[8], uint32_t z1[8],
-		      const uint32_t x2[8], const uint32_t y2[8])
+static void point_add_using(uint32_t x1[8], uint32_t y1[8], uint32_t z1[8],
+		      const uint32_t x2[8], const uint32_t y2[8], struct p256_ladder_work *work)
 {
 	/*
 	 * This is formula 5 from [CMO98], with z2 == 1 substituted. We use
 	 * intermediates with neutral names, and names from the paper in comments.
 	 */
-	uint32_t t1[8], t2[8], t3[8];
+	uint32_t *t1 = work->point[0], *t2 = work->point[1], *t3 = work->point[2];
 
 	/* u1 = x1 and s1 = y1 (no computations) */
 
 	/* t1 = u2 = x2 z1^2 */
-	m256_mul_p(t1, z1, z1);
-	m256_mul_p(t2, t1, z1);
-	m256_mul_p(t1, t1, x2);
+	m256_mul_using(t1, z1, z1, &p256_p, work->field);
+	m256_mul_using(t2, t1, z1, &p256_p, work->field);
+	m256_mul_using(t1, t1, x2, &p256_p, work->field);
 
 	/* t2 = s2 = y2 z1^3 */
-	m256_mul_p(t2, t2, y2);
+	m256_mul_using(t2, t2, y2, &p256_p, work->field);
 
 	/* t1 = h = u2 - u1 */
-	m256_sub_p(t1, t1, x1); /* t1 = x2 * z1^2 - x1 */
+	m256_sub_using(t1, t1, x1, &p256_p, work->field); /* t1 = x2 * z1^2 - x1 */
 
 	/* t2 = r = s2 - s1 */
-	m256_sub_p(t2, t2, y1);
+	m256_sub_using(t2, t2, y1, &p256_p, work->field);
 
 	/* z3 = z1 * h */
-	m256_mul_p(z1, z1, t1);
+	m256_mul_using(z1, z1, t1, &p256_p, work->field);
 
 	/* t1 = h^3 */
-	m256_mul_p(t3, t1, t1);
-	m256_mul_p(t1, t3, t1);
+	m256_mul_using(t3, t1, t1, &p256_p, work->field);
+	m256_mul_using(t1, t3, t1, &p256_p, work->field);
 
 	/* t3 = x1 * h^2 */
-	m256_mul_p(t3, t3, x1);
+	m256_mul_using(t3, t3, x1, &p256_p, work->field);
 
 	/* x3 = r^2 - 2 * x1 * h^2 - h^3 */
-	m256_mul_p(x1, t2, t2);
-	m256_sub_p(x1, x1, t3);
-	m256_sub_p(x1, x1, t3);
-	m256_sub_p(x1, x1, t1);
+	m256_mul_using(x1, t2, t2, &p256_p, work->field);
+	m256_sub_using(x1, x1, t3, &p256_p, work->field);
+	m256_sub_using(x1, x1, t3, &p256_p, work->field);
+	m256_sub_using(x1, x1, t1, &p256_p, work->field);
 
 	/* y3 = r * (x1 * h^2 - x3) - y1 h^3 */
-	m256_sub_p(t3, t3, x1);
-	m256_mul_p(t3, t3, t2);
-	m256_mul_p(t1, t1, y1);
-	m256_sub_p(y1, t3, t1);
+	m256_sub_using(t3, t3, x1, &p256_p, work->field);
+	m256_mul_using(t3, t3, t2, &p256_p, work->field);
+	m256_mul_using(t1, t1, y1, &p256_p, work->field);
+	m256_sub_using(y1, t3, t1, &p256_p, work->field);
 }
+
+static void point_add(uint32_t x1[8], uint32_t y1[8], uint32_t z1[8],
+		      const uint32_t x2[8], const uint32_t y2[8])
+{
+	struct p256_ladder_work work;
+	point_add_using(x1, y1, z1, x2, y2, &work);
+}
+
 
 /*
  * Point addition or doubling (affine to jacobian, Montgomery domain)
@@ -1172,9 +1225,9 @@ static void point_to_bytes(uint8_t p[64],
  *
  * Note: as memory areas, none of the parameters may overlap.
  */
-static void scalar_mult(uint32_t rx[8], uint32_t ry[8],
+static void scalar_mult_using(uint32_t rx[8], uint32_t ry[8],
 			const uint32_t px[8], const uint32_t py[8],
-			const uint32_t s[8])
+			const uint32_t s[8], struct p256_ladder_work *work)
 {
 	/*
 	 * We use a signed binary ladder, see for example slides 10-14 of
@@ -1182,7 +1235,6 @@ static void scalar_mult(uint32_t rx[8], uint32_t ry[8],
 	 * implicit recoding, and a different loop initialisation to avoid feeding
 	 * 0 to our addition formulas, as they don't support it.
 	 */
-	uint32_t s_odd[8], py_neg[8], py_use[8], rz[8];
 
 	/*
 	 * Make s odd by replacing it with n - s if necessary.
@@ -1192,19 +1244,19 @@ static void scalar_mult(uint32_t rx[8], uint32_t ry[8],
 	 *
 	 * Either way, we can compute s * P as s_odd * P'.
 	 */
-	u256_sub(s_odd, p256_n.m, s); /* no carry, result still in [1, n-1] */
+	u256_sub(work->s_odd, p256_n.m, s); /* no carry, result still in [1, n-1] */
 	uint32_t negate = ~s[0] & 1;
-	u256_cmov(s_odd, s, 1 - negate);
+	u256_cmov(work->s_odd, s, 1 - negate);
 
 	/* Compute py_neg = - py mod p (that's the y coordinate of -P) */
-	u256_set32(py_use, 0);
-	m256_sub_p(py_neg, py_use, py);
+	u256_set32(work->py_use, 0);
+	m256_sub_p(work->py_neg, work->py_use, py);
 
 	/* Initialize R = P' = (x:(-1)^negate * y:1) */
 	u256_cmov(rx, px, 1);
 	u256_cmov(ry, py, 1);
-	m256_set32(rz, 1, &p256_p);
-	u256_cmov(ry, py_neg, negate);
+	m256_set32(work->rz, 1, &p256_p);
+	u256_cmov(ry, work->py_neg, negate);
 
 	/*
 	 * For any odd number s_odd = b255 ... b1 1, we have
@@ -1234,18 +1286,27 @@ static void scalar_mult(uint32_t rx[8], uint32_t ry[8],
 	 */
 	for (unsigned i = 255; i > 0; i--)
 	{
-		uint32_t bit = (s_odd[i / 32] >> i % 32) & 1;
+		uint32_t bit = (work->s_odd[i / 32] >> i % 32) & 1;
 
 		/* set (px, py_use) = sbit(bit) P' = sbit(bit) * (-1)^negate P */
-		u256_cmov(py_use, py, bit ^ negate);
-		u256_cmov(py_use, py_neg, (1 - bit) ^ negate);
+		u256_cmov(work->py_use, py, bit ^ negate);
+		u256_cmov(work->py_use, work->py_neg, (1 - bit) ^ negate);
 
 		/* Update R = 2 * R +- P' */
-		point_double(rx, ry, rz);
-		point_add(rx, ry, rz, px, py_use);
+		point_double_using(rx, ry, work->rz, work);
+		point_add_using(rx, ry, work->rz, px, work->py_use, work);
 	}
 
-	point_to_affine(rx, ry, rz);
+	point_to_affine_using(rx, ry, work->rz, work);
+}
+
+static void scalar_mult(uint32_t rx[8], uint32_t ry[8],
+			const uint32_t px[8], const uint32_t py[8],
+			const uint32_t s[8])
+{
+	struct p256_ladder_work work;
+	scalar_mult_using(rx, ry, px, py, s, &work);
+	zeroize(&work, sizeof work);
 }
 
 /*
@@ -1256,11 +1317,10 @@ static void scalar_mult(uint32_t rx[8], uint32_t ry[8],
  *      return 0 if s in [1, n-1],
  *            -1 otherwise.
  */
-static int scalar_from_bytes(uint32_t s[8], const uint8_t p[32])
+static int scalar_from_bytes_using(uint32_t s[8], const uint8_t p[32], uint32_t r[8])
 {
 	u256_from_bytes(s, p);
 
-	uint32_t r[8];
 	uint32_t lt_n = u256_sub(r, s, p256_n.m);
 
 	u256_set32(r, 1);
@@ -1272,17 +1332,22 @@ static int scalar_from_bytes(uint32_t s[8], const uint8_t p[32])
 	return -1;
 }
 
+static int scalar_from_bytes(uint32_t s[8], const uint8_t p[32])
+{
+	uint32_t r[8];
+	return scalar_from_bytes_using(s, p, r);
+}
+
 /*
- * Scalar generation, with public key
+ * Scalar generation
  *
  * out: sbytes the big-endian bytes representation of the scalar
  *      s its u256 representation
- *      x, y the affine coordinates of s * G (Montgomery domain)
  *      return 0 if OK, -1 on failure
- *      sbytes, s, x, y must be discarded when returning non-zero.
+ *      sbytes and s must be discarded when returning non-zero.
  */
-static int scalar_gen_with_pub(zenroom_t *Z, const octet *k, uint8_t sbytes[32], uint32_t s[8],
-			       uint32_t x[8], uint32_t y[8])
+static int scalar_gen(zenroom_t *Z, const octet *k, uint8_t sbytes[32], uint32_t s[8],
+		      uint32_t check[8])
 {
 	/* generate a random valid scalar */
 	int ret;
@@ -1305,13 +1370,32 @@ static int scalar_gen_with_pub(zenroom_t *Z, const octet *k, uint8_t sbytes[32],
 			}
 		}
 
-		ret = scalar_from_bytes(s, sbytes);
+		ret = scalar_from_bytes_using(s, sbytes, check);
 	} while (ret != 0);
 
-	/* compute and ouput the associated public key */
-	scalar_mult(x, y, p256_gx, p256_gy, s);
-
 	return 0;
+}
+
+static int scalar_gen_with_pub(zenroom_t *Z, const octet *k, uint8_t sbytes[32], uint32_t s[8],
+			       uint32_t x[8], uint32_t y[8])
+{
+	uint32_t check[8];
+	int result = scalar_gen(Z, k, sbytes, s, check);
+	zeroize(check, sizeof check);
+	if (result != 0)
+		return result;
+	scalar_mult(x, y, p256_gx, p256_gy, s);
+	return 0;
+}
+
+int p256_gen_private(zenroom_t *Z, uint8_t priv[32], struct p256_private_work *work)
+{
+	return scalar_gen(Z, NULL, priv, work->value, work->check);
+}
+
+int p256_check_private(const uint8_t priv[32], struct p256_private_work *work)
+{
+	return scalar_from_bytes_using(work->value, priv, work->check);
 }
 
 /*
@@ -1329,22 +1413,27 @@ int p256_gen_keypair(zenroom_t *Z, const octet *k, uint8_t priv[32], uint8_t pub
 	return 0;
 }
 
-int p256_publickey(uint8_t priv[32], uint8_t pub[64])
+int p256_publickey_workspace(const uint8_t priv[32], uint8_t pub[64],
+			      struct p256_consumer_work *work)
 {
-	uint32_t s[8], x[8], y[8];
-	/* generate a random valid scalar */
-	int ret;
-
-	ret = scalar_from_bytes(s, priv);
+	int ret = scalar_from_bytes_using(work->scalar, priv, work->check);
 	if (ret != 0)
 		return P256_INVALID_PRIVKEY;
 
-	/* compute and ouput the associated public key */
-	scalar_mult(x, y, p256_gx, p256_gy, s);
-	zeroize(s, sizeof(s));
-
-	point_to_bytes(pub, x, y);
+	scalar_mult_using(work->x, work->t3, p256_gx, p256_gy, work->scalar, &work->ladder);
+	m256_done_using(work->x, &p256_p, work->ladder.field);
+	m256_done_using(work->t3, &p256_p, work->ladder.field);
+	u256_to_bytes(pub, work->x);
+	u256_to_bytes(pub + 32, work->t3);
 	return P256_SUCCESS;
+}
+
+int p256_publickey(uint8_t priv[32], uint8_t pub[64])
+{
+	struct p256_consumer_work work;
+	int result = p256_publickey_workspace(priv, pub, &work);
+	zeroize(&work, sizeof work);
+	return result;
 }
 
 /**********************************************************************
@@ -1400,11 +1489,16 @@ cleanup:
  * in: x in [0, 2^256)
  * out: x_out = x_in mod n in [0, n)
  */
+static void ecdsa_m256_mod_n_using(uint32_t x[8], uint32_t t[8])
+{
+	uint32_t c = u256_sub(t, x, p256_n.m);
+	u256_cmov(x, t, 1 - c);
+}
+
 static void ecdsa_m256_mod_n(uint32_t x[8])
 {
 	uint32_t t[8];
-	uint32_t c = u256_sub(t, x, p256_n.m);
-	u256_cmov(x, t, 1 - c);
+	ecdsa_m256_mod_n_using(x, t);
 }
 
 /*
@@ -1447,8 +1541,8 @@ static void ecdsa_m256_from_hash(uint32_t z[8],
 /*
  * ECDSA sign
  */
-int p256_ecdsa_sign(zenroom_t *Z, const octet *kk, uint8_t sig[64], const uint8_t priv[32],
-		    const uint8_t *hash, size_t hlen)
+int p256_sign_workspace(zenroom_t *Z, const octet *kk, uint8_t sig[64], const uint8_t priv[32],
+		    const uint8_t *hash, size_t hlen, struct p256_consumer_work *work)
 {
 	/*
 	 * Steps and notations from [SEC1] 4.1.3
@@ -1459,22 +1553,23 @@ int p256_ecdsa_sign(zenroom_t *Z, const octet *kk, uint8_t sig[64], const uint8_
 	int ret;
 
 	/* Temporary buffers - the first two are mostly stable, so have names */
-	uint32_t xr[8], k[8], t3[8], t4[8];
+	uint32_t *xr = work->x, *k = work->scalar, *t3 = work->t3, *t4 = work->t4;
 
 	/* 1. Set ephemeral keypair */
 	uint8_t *kb = (uint8_t *)t4;
 	/* kb will be erased by re-using t4 for dU - if we exit before that, we
 	 * haven't read the private key yet so we kb isn't sensitive yet */
-	ret = scalar_gen_with_pub(Z, kk, kb, k, xr, t3); /* xr = x_coord(k * G) */
+	ret = scalar_gen(Z, kk, kb, k, work->check);
 	if (ret != 0)
 		return P256_RANDOM_FAILED;
-	m256_prep(k, &p256_n);
+	scalar_mult_using(xr, t3, p256_gx, p256_gy, k, &work->ladder); /* xr = x_coord(k * G) */
+	m256_mul_using(k, k, p256_n.R2, &p256_n, work->ladder.field);
 
 	/* 2. Convert xr to an integer */
-	m256_done(xr, &p256_p);
+	m256_done_using(xr, &p256_p, work->ladder.field);
 
 	/* 3. Reduce xr mod n (extra: output it while at it) */
-	ecdsa_m256_mod_n(xr); /* xr = int(xr) mod n */
+	ecdsa_m256_mod_n_using(xr, work->check); /* xr = int(xr) mod n */
 
 	/* xr is public data so it's OK to use a branch */
 	if (u256_diff0(xr) == 0)
@@ -1482,7 +1577,7 @@ int p256_ecdsa_sign(zenroom_t *Z, const octet *kk, uint8_t sig[64], const uint8_
 
 	u256_to_bytes(sig, xr);
 
-	m256_prep(xr, &p256_n);
+	m256_mul_using(xr, xr, p256_n.R2, &p256_n, work->ladder.field);
 
 	/* 4. Skipped - we take the hash as an input, not the message */
 
@@ -1492,16 +1587,16 @@ int p256_ecdsa_sign(zenroom_t *Z, const octet *kk, uint8_t sig[64], const uint8_
 	/* 6. Compute s = k^-1 * (e + r * dU) */
 
 	/* Note: dU will be erased by re-using t4 for the value of s (public) */
-	ret = scalar_from_bytes(t4, priv); /* t4 = dU (integer domain) */
+	ret = scalar_from_bytes_using(t4, priv, work->check); /* t4 = dU (integer domain) */
 	if (ret != 0)
 		return P256_INVALID_PRIVKEY;
-	m256_prep(t4, &p256_n); /* t4 = dU (Montgomery domain) */
+	m256_mul_using(t4, t4, p256_n.R2, &p256_n, work->ladder.field); /* t4 = dU (Montgomery domain) */
 
-	m256_inv(k, k, &p256_n);       /* k^-1 */
-	m256_mul(t4, xr, t4, &p256_n); /* t4 = r * dU */
-	m256_add(t4, t3, t4, &p256_n); /* t4 = e + r * dU */
-	m256_mul(t4, k, t4, &p256_n);  /* t4 = s = k^-1 * (e + r * dU) */
-	zeroize(k, sizeof k);
+	m256_inv_using(k, k, &p256_n, work->ladder.point[0], work->ladder.field);       /* k^-1 */
+	m256_mul_using(t4, xr, t4, &p256_n, work->ladder.field); /* t4 = r * dU */
+	m256_add_using(t4, t3, t4, &p256_n, work->ladder.field); /* t4 = e + r * dU */
+	m256_mul_using(t4, k, t4, &p256_n, work->ladder.field);  /* t4 = s = k^-1 * (e + r * dU) */
+	zeroize(k, sizeof work->scalar);
 
 	/* 7. Output s (r already outputed at step 3) */
 	if (u256_diff0(t4) == 0)
@@ -1510,10 +1605,21 @@ int p256_ecdsa_sign(zenroom_t *Z, const octet *kk, uint8_t sig[64], const uint8_
 		u256_to_bytes(sig, t4);
 		return P256_RANDOM_FAILED;
 	}
-	m256_to_bytes(sig + 32, t4, &p256_n);
+	m256_done_using(t4, &p256_n, work->ladder.field);
+	u256_to_bytes(sig + 32, t4);
 
 	return P256_SUCCESS;
 }
+
+int p256_ecdsa_sign(zenroom_t *Z, const octet *kk, uint8_t sig[64], const uint8_t priv[32],
+		    const uint8_t *hash, size_t hlen)
+{
+	struct p256_consumer_work work;
+	int result = p256_sign_workspace(Z, kk, sig, priv, hash, hlen, &work);
+	zeroize(&work, sizeof work);
+	return result;
+}
+
 
 /*
  * ECDSA verify

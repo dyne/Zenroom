@@ -225,6 +225,8 @@ typedef struct {
 	int exitcode;
 
 	struct sfpool_t *keyring_pool;
+	int keyring_export_disabled;
+	int keyring_ingress_denied;
 } zenroom_t;
 
 /*
@@ -266,6 +268,11 @@ zenroom_t *zen_init(const char *conf, const char *keys, const char *data);
 zenroom_t *zen_init_extra(const char *conf, const char *keys, const char *data,	const char *extra, const char *context);
 int  zen_exec_lua(zenroom_t *Z, const char *script);
 int  zen_exec_zencode(zenroom_t *Z, const char *script);
+/* Borrow original input strings for this synchronous guarded request.
+ * Initialize Z without KEYS, DATA or EXTRA. NULL omits an input or prelude.
+ * Configuration keyringexport=off disables all protected output. */
+int zen_exec_zencode_inputs(zenroom_t *Z, const char *script, const char *keys,
+			    const char *data, const char *extra, const char *prelude);
 void zen_teardown(zenroom_t *zenroom);
 
 #define MAX_LINE 1024 // 1KiB maximum length for a newline terminated line (Zencode)

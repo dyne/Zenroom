@@ -56,6 +56,10 @@
 #include <zen_memory.h>
 #include <randombytes.h>
 
+#ifndef ARCH_CORTEX
+#include <zen_keyring_rng.h>
+#endif
+
 int zen_entropy_fill(void *buffer, size_t len) {
 	if(len == 0) return 0;
 	if(!buffer) return -1;
@@ -100,6 +104,27 @@ int zen_rng_fill(zenroom_t *Z, void *buffer, size_t len) {
 int zen_rng_callback_fill(void *context, void *buffer, size_t len) {
 	return zen_rng_fill((zenroom_t *)context, buffer, len);
 }
+
+#ifndef ARCH_CORTEX
+bool zen_rng_secp_scalar(zenroom_t *Z, BIG_256_28 output, BIG_256_28 order, DBIG_256_28 work[3]) {
+	if(!Z || !Z->random_generator) return false;
+	BIG_256_28_randomnum_workspace(output, order, Z->random_generator, work);
+	return true;
+}
+
+bool zen_rng_curve_scalar(zenroom_t *Z, BIG output, BIG order, DBIG work[3]) {
+	if(!Z || !Z->random_generator) return false;
+	BIG_randomnum_workspace(output, order, Z->random_generator, work);
+	return true;
+}
+
+bool zen_rng_rsa_keypair(zenroom_t *Z, rsa_private_key_4096 *private, rsa_public_key_4096 *public,
+			 RSA_4096_key_workspace *work) {
+	if(!Z || !Z->random_generator) return false;
+	RSA_4096_KEY_PAIR_WORKSPACE(Z->random_generator, 65537, private, public, NULL, NULL, work);
+	return true;
+}
+#endif
 
 void zen_rng_clear(zenroom_t *Z) {
 	if(!Z || !Z->random_generator) return;

@@ -9,6 +9,11 @@
 
 enum zen_input_origin { ZEN_INPUT_EXTRA, ZEN_INPUT_DATA, ZEN_INPUT_KEYS, ZEN_INPUT_COUNT };
 enum { ZEN_KEYRING_PATH_DEPTH = 256 };
+enum zen_keyring_source_encoding {
+	ZEN_SOURCE_NONE, ZEN_SOURCE_STRING, ZEN_SOURCE_BASE64, ZEN_SOURCE_BASE58,
+	ZEN_SOURCE_HEX, ZEN_SOURCE_INTEGER, ZEN_SOURCE_URL64, ZEN_SOURCE_BINARY,
+	ZEN_SOURCE_BASE32, ZEN_SOURCE_BASE32_CROCKFORD, ZEN_SOURCE_BASE32_CROCKFORD_CS
+};
 
 struct zen_keyring_path_part {
 	const char *name;
@@ -27,11 +32,17 @@ struct zen_keyring_route {
 	bool pickin;
 	bool validate_only;
 	bool grouped;
+	enum zen_keyring_source_encoding source;
+	bool source_array;
+	bool source_actor;
+	bool fsp_session;
+	bool fsp_dynamic;
 };
 
 struct zen_keyring_ingress {
 	char *ordinary[ZEN_INPUT_COUNT];
 	unsigned int present;
+	unsigned int active;
 	bool redacted;
 };
 
@@ -88,6 +99,13 @@ struct zen_keyring_binding {
 	size_t name_bytes;
 	bool scoped;
 	bool grouped;
+	enum zen_keyring_source_encoding source;
+	bool source_actor;
+	bool fsp_session;
+	bool source_array;
+	const char *source_begin;
+	const char *source_end;
+	size_t source_count;
 	char labels[];
 };
 
@@ -101,6 +119,23 @@ struct zen_keyring_bound_ref {
 HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_resolve_binding(
 	const zenroom_t *Z, const struct zen_keyring_identity *identity,
 	const char *name, const char *owner, struct zen_keyring_bound_ref *ref);
+HEDLEY_PRIVATE void zen_keyring_note_source_use(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, const struct zen_keyring_binding *source,
+	const char *scope, enum zen_keyring_type type);
+
+HEDLEY_PRIVATE const struct zen_keyring_binding *zen_keyring_resolve_source(
+	const zenroom_t *Z, const struct zen_keyring_identity *identity,
+	const char *name, const char *actor);
+HEDLEY_PRIVATE const struct zen_keyring_binding *zen_keyring_resolve_fsp_session(
+	const zenroom_t *Z, const struct zen_keyring_identity *identity, const char *actor);
+HEDLEY_PRIVATE bool zen_keyring_check_session_width(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, struct zen_keyring_wire wire);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_source_wire(
+	const struct zen_keyring_binding *binding, size_t index, struct zen_keyring_wire *wire);
+HEDLEY_PRIVATE size_t zen_keyring_decode_source(
+	enum zen_keyring_source_encoding encoding, struct zen_keyring_wire wire, unsigned char *out);
+HEDLEY_PRIVATE bool zen_keyring_import_wallet(unsigned char *bytes, size_t length, void *scratch);
+HEDLEY_PRIVATE size_t zen_keyring_wallet_workspace(void);
 HEDLEY_PRIVATE void zen_keyring_free_bindings(struct zen_keyring_binding *bindings);
 
 HEDLEY_PRIVATE bool zen_keyring_import_ready(zenroom_t *Z, struct zen_keyring_identity *identity);

@@ -151,7 +151,13 @@ src/zen_big.o src/zen_ecp.o src/zen_ecp2.o src/zen_octet.o src/zen_secp.o: src/z
 src/zen_keyring_pool.o src/zen_keyring_guard.o src/zen_keyring_ingress.o src/zenroom.o: src/zen_keyring_pool.h
 src/zen_keyring_pool.o: src/sfpool.h src/zen_keyring_ingress.h
 src/zen_keyring_ingress.o: src/zen_keyring_ingress.h src/zen_big_factory.h
-src/zen_keyring_guard.o: src/zen_keyring_guard.h src/zen_error.h lib/lua54/src/lua.h
+src/zen_keyring_guard.o: src/zen_keyring_guard.h src/zen_keyring_producers.h src/zen_error.h lib/lua54/src/lua.h
+src/zen_keyring_producers.o: src/zen_keyring_producers.h src/zen_keyring_pool.h src/zen_keyring_rng.h src/zenroom.h \
+	src/zen_big_factory.h src/zen_ecp_factory.h src/p256-m.h lib/ed25519-donna/ed25519.h lib/pqclean/fips202.h \
+	lib/pqclean/dilithium2/api.h lib/pqclean/kyber512/api.h lib/pqclean/ml-dsa-44/api.h \
+	lib/pqclean/sntrup761/api.h
+src/zen_random.o: src/zen_keyring_rng.h src/zen_big_factory.h
+src/p256-m.o: src/p256-m.h
 src/zenroom.o: src/zen_keyring_guard.h src/zen_keyring_ingress.h
 src/zen_keyring_pool.o src/zen_keyring_ingress.o src/zen_keyring_egress.o src/zen_keyring_guard.o src/zenroom.o: src/zen_keyring_egress.h
 src/zen_keyring_egress.o: src/zen_keyring_pool.h src/zenroom.h

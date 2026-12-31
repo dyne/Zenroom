@@ -19,13 +19,19 @@ const cache = {
 
 const getModule = async () => {
   if (cache.module === null) {
-    cache.module = await Zenroom({
-      print: () => {},
-      printErr: () => {},
+    // Emscripten keeps these stdout and stderr callbacks after initialization.
+    // Forward them to the active destination and restore stdout's line ending.
+    let module: typeof cache.module;
+    module = await Zenroom({
+      print: (text: string) => module?.print(text + "\n"),
+      printErr: (text: string) => module?.printErr(text),
     });
-    cache.module.exec_ok = () => {};
-    cache.module.exec_error = () => {};
-    cache.module.onAbort = () => {};
+    module.print = () => {};
+    module.printErr = () => {};
+    module.exec_ok = () => {};
+    module.exec_error = () => {};
+    module.onAbort = () => {};
+    cache.module = module;
   }
   return cache.module;
 };

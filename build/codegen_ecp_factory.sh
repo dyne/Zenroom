@@ -154,6 +154,7 @@ extern void PAIR_${CN}_GTpow(FP12_${CN} *x,BIG_${BS} b);
 #define BIG_parity(b) BIG_${BS}_parity(b)
 #define BIG_isunity(b) BIG_${BS}_isunity(b)
 #define BIG_toBytes(b,a) BIG_${BS}_toBytes(b,a)
+#define BIG_toBytes_consume(b,a) BIG_${BS}_toBytes_consume(b,a)
 #define BIG_comp(l,r) BIG_${BS}_comp(l,r)
 #define BIG_add(d,l,r) BIG_${BS}_add(d,l,r)
 #define BIG_sub(d,l,r) BIG_${BS}_sub(d,l,r)
@@ -173,6 +174,7 @@ extern void PAIR_${CN}_GTpow(FP12_${CN} *x,BIG_${BS} b);
 #define BIG_jacobi(x,y) BIG_${BS}_jacobi(x,y)
 #define BIG_random(m,r) BIG_${BS}_random(m,r)
 #define BIG_randomnum(m,q,r) BIG_${BS}_randomnum(m,q,r)
+#define BIG_randomnum_workspace(m,q,r,w) BIG_${BS}_randomnum_workspace(m,q,r,w)
 #define BIG_gcd(r,a,b) BIG_${BS}_gcd(r,a,b)
 
 #define BIG_sqr(x,y) BIG_${BS}_sqr(x,y);
@@ -185,6 +187,7 @@ extern void PAIR_${CN}_GTpow(FP12_${CN} *x,BIG_${BS} b);
 #define BIG_dsub(d,l,r) BIG_${BS}_dsub(d,l,r)
 #define BIG_dadd(d,l,r) BIG_${BS}_dadd(d,l,r)
 #define BIG_dmod(d,l,r) BIG_${BS}_dmod(d,l,r)
+#define BIG_dmod_workspace(d,l,r,m,w) BIG_${BS}_dmod_workspace(d,l,r,m,w)
 #define BIG_dfromBytesLen(d,o,l) BIG_${BS}_dfromBytesLen(d,o,l)
 #define BIG_dzero(d) BIG_${BS}_dzero(d)
 #define BIG_dnbits(d) BIG_${BS}_dnbits(d)

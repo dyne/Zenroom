@@ -78,6 +78,28 @@ debug() {
     zexe $*
 }
 
+assert_guarded_key_immutable() {
+    local scenario=$1 algorithm=$2 script=$3
+    local expected_artifact=${4:-}
+    local before
+    cat <<EOF | zexe "${script%.zen}_before.zen"
+Scenario $scenario
+Given I am known as 'Carl'
+When I create the $algorithm key
+Then print 'keyring'
+EOF
+    before=$(cat "$TMP/out")
+    cat <<EOF | zexe "$script"
+Scenario $scenario
+Given I am known as 'Carl'
+When I create the $algorithm key
+and I create the $algorithm public key
+Then print 'keyring'
+EOF
+    assert_equal "$(cat "$TMP/out")" "$before"
+    if [[ -n $expected_artifact ]]; then save_output "$expected_artifact"; fi
+}
+
 # example:
 # json_extract "Alice" petition_request.json > petition_keypair.json
 function json_extract {

@@ -21,49 +21,71 @@
 *
 * Returns 0 (success)
 **************************************************/
-int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_keypair_derand(uint8_t *pk, uint8_t *sk,
-                                                         const uint8_t seed[SEEDBYTES]) {
+struct dilithium_keygen_workspace {
     uint8_t seedbuf[2 * SEEDBYTES + CRHBYTES];
-    uint8_t tr[SEEDBYTES];
-    const uint8_t *rho, *rhoprime, *key;
-    polyvecl mat[K];
+    uint64_t shake[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)];
+    uint8_t eta[PQCLEAN_DILITHIUM2_ETA_BUFFER];
     polyvecl s1, s1hat;
     polyveck s2, t1, t0;
+    poly product;
+    union dilithium_pack_workspace packing;
+};
 
-    /* Get randomness for rho, rhoprime and key */
-    memcpy(seedbuf, seed, SEEDBYTES);
-    shake256(seedbuf, 2 * SEEDBYTES + CRHBYTES, seedbuf, SEEDBYTES);
-    rho = seedbuf;
-    rhoprime = rho + SEEDBYTES;
-    key = rhoprime + CRHBYTES;
+size_t PQCLEAN_DILITHIUM2_CLEAN_keypair_workspace_bytes(void) {
+    return sizeof(struct dilithium_keygen_workspace);
+}
+
+int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_keypair_workspace(uint8_t *pk, uint8_t *sk,
+        const uint8_t seed[SEEDBYTES], void *workspace) {
+    struct dilithium_keygen_workspace *work = workspace;
+    uint8_t tr[SEEDBYTES];
+    polyvecl mat[K];
+
+    shake256_workspace(work->seedbuf, sizeof(work->seedbuf), seed, SEEDBYTES, work->shake);
+    const uint8_t *rho = work->seedbuf;
+    const uint8_t *rhoprime = rho + SEEDBYTES;
+    const uint8_t *key = rhoprime + CRHBYTES;
 
     /* Expand matrix */
     PQCLEAN_DILITHIUM2_CLEAN_polyvec_matrix_expand(mat, rho);
 
     /* Sample short vectors s1 and s2 */
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_uniform_eta(&s1, rhoprime, 0);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_uniform_eta(&s2, rhoprime, L);
+    for (uint16_t i = 0; i < L; i++)
+        PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_eta_workspace(&work->s1.vec[i], rhoprime, i,
+                                                           work->eta, work->shake);
+    for (uint16_t i = 0; i < K; i++)
+        PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_eta_workspace(&work->s2.vec[i], rhoprime, L + i,
+                                                           work->eta, work->shake);
 
     /* Matrix-vector multiplication */
-    s1hat = s1;
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_ntt(&s1hat);
-    PQCLEAN_DILITHIUM2_CLEAN_polyvec_matrix_pointwise_montgomery(&t1, mat, &s1hat);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&t1);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&t1);
+    work->s1hat = work->s1;
+    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_ntt(&work->s1hat);
+    for (size_t i = 0; i < K; i++)
+        PQCLEAN_DILITHIUM2_CLEAN_polyvecl_pointwise_acc_workspace(&work->t1.vec[i], &mat[i],
+                                                               &work->s1hat, &work->product);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&work->t1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&work->t1);
 
     /* Add error vector s2 */
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_add(&t1, &t1, &s2);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_add(&work->t1, &work->t1, &work->s2);
 
     /* Extract t1 and write public key */
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_caddq(&t1);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_power2round(&t1, &t0, &t1);
-    PQCLEAN_DILITHIUM2_CLEAN_pack_pk(pk, rho, &t1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_caddq(&work->t1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_power2round(&work->t1, &work->t0, &work->t1);
+    PQCLEAN_DILITHIUM2_CLEAN_pack_pk(pk, rho, &work->t1);
 
     /* Compute H(rho, t1) and write secret key */
     shake256(tr, SEEDBYTES, pk, PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_PUBLICKEYBYTES);
-    PQCLEAN_DILITHIUM2_CLEAN_pack_sk(sk, rho, tr, key, &t0, &s1, &s2);
+    PQCLEAN_DILITHIUM2_CLEAN_pack_sk_workspace(sk, rho, tr, key, &work->t0, &work->s1,
+                                             &work->s2, &work->packing);
 
     return 0;
+}
+
+int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_keypair_derand(uint8_t *pk, uint8_t *sk,
+                                                       const uint8_t seed[SEEDBYTES]) {
+    struct dilithium_keygen_workspace work;
+    return PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_keypair_workspace(pk, sk, seed, &work);
 }
 
 int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_keypair(uint8_t *pk, uint8_t *sk) {
@@ -84,33 +106,60 @@ int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_keypair(uint8_t *pk, uint8_t *sk) {
 *
 * Returns 0 (success)
 **************************************************/
-int PQCLEAN_DILITHIUM2_CLEAN_crypto_pub_gen(uint8_t *pk, uint8_t *sk){
-  uint8_t rho[SEEDBYTES], key[SEEDBYTES], tr[SEEDBYTES];
-  polyveck s2, t1, t0;
+struct dilithium_consumer_workspace {
+    uint8_t seedbuf[3 * SEEDBYTES + 2 * CRHBYTES];
+    uint8_t packed[K * POLYW1_PACKEDBYTES];
+    uint8_t sample[POLYZ_PACKEDBYTES];
+    uint64_t shake[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)];
+    polyvecl s1, y, z;
+    polyveck t0, s2, w1, w0, h;
+    poly cp, product;
+};
+
+size_t PQCLEAN_DILITHIUM2_CLEAN_consumer_workspace_bytes(void) {
+    return sizeof(struct dilithium_consumer_workspace) + _Alignof(struct dilithium_consumer_workspace) - 1;
+}
+
+static struct dilithium_consumer_workspace *dilithium_consumer(void *workspace) {
+    const uintptr_t alignment = _Alignof(struct dilithium_consumer_workspace);
+    return (struct dilithium_consumer_workspace *)(((uintptr_t)workspace + alignment - 1) & ~(alignment - 1));
+}
+
+int PQCLEAN_DILITHIUM2_CLEAN_crypto_pub_gen_workspace(uint8_t *pk, const uint8_t *sk, void *workspace){
+  struct dilithium_consumer_workspace *work = dilithium_consumer(workspace);
+  uint8_t *rho = work->seedbuf;
+  uint8_t *tr = rho + SEEDBYTES;
+  uint8_t *key = tr + SEEDBYTES;
   polyvecl mat[K];
-  polyvecl s1;
 
   /* Unpack the secret-key */
-  PQCLEAN_DILITHIUM2_CLEAN_unpack_sk(rho, tr, key, &t0, &s1, &s2, sk);
-  
+  PQCLEAN_DILITHIUM2_CLEAN_unpack_sk(rho, tr, key, &work->t0, &work->s1, &work->s2, sk);
+
   /* Expand matrix */
   PQCLEAN_DILITHIUM2_CLEAN_polyvec_matrix_expand(mat, rho);
 
   /* Matrix-vector multiplication */
-  PQCLEAN_DILITHIUM2_CLEAN_polyvecl_ntt(&s1); 
-  PQCLEAN_DILITHIUM2_CLEAN_polyvec_matrix_pointwise_montgomery(&t1, mat, &s1);  
-  PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&t1);
-  PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&t1);
-  /* Add error vector s2 */
-  PQCLEAN_DILITHIUM2_CLEAN_polyveck_add(&t1, &t1, &s2);
+  PQCLEAN_DILITHIUM2_CLEAN_polyvecl_ntt(&work->s1);
+  for (size_t i = 0; i < K; i++)
+    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_pointwise_acc_workspace(&work->w1.vec[i], &mat[i], &work->s1, &work->product);
+  PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&work->w1);
+  PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&work->w1);
+  /* Add error vector work->s2 */
+  PQCLEAN_DILITHIUM2_CLEAN_polyveck_add(&work->w1, &work->w1, &work->s2);
 
-  /* Extract t1 and write public key */
-  PQCLEAN_DILITHIUM2_CLEAN_polyveck_caddq(&t1);
-  PQCLEAN_DILITHIUM2_CLEAN_polyveck_power2round(&t1, &t0, &t1);
-  PQCLEAN_DILITHIUM2_CLEAN_pack_pk(pk, rho, &t1);
+  /* Extract work->w1 and write public key */
+  PQCLEAN_DILITHIUM2_CLEAN_polyveck_caddq(&work->w1);
+  PQCLEAN_DILITHIUM2_CLEAN_polyveck_power2round(&work->w1, &work->t0, &work->w1);
+  PQCLEAN_DILITHIUM2_CLEAN_pack_pk(pk, rho, &work->w1);
 
-  return 0;  
+  return 0;
 }
+
+int PQCLEAN_DILITHIUM2_CLEAN_crypto_pub_gen(uint8_t *pk, uint8_t *sk) {
+    struct dilithium_consumer_workspace work;
+    return PQCLEAN_DILITHIUM2_CLEAN_crypto_pub_gen_workspace(pk, sk, &work);
+}
+
 
 /*************************************************
 * Name:        PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_signature
@@ -125,106 +174,115 @@ int PQCLEAN_DILITHIUM2_CLEAN_crypto_pub_gen(uint8_t *pk, uint8_t *sk){
 *
 * Returns 0 (success)
 **************************************************/
-int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_signature(uint8_t *sig,
+int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_signature_workspace(uint8_t *sig,
         size_t *siglen,
         const uint8_t *m,
         size_t mlen,
-        const uint8_t *sk) {
+        const uint8_t *sk, void *workspace) {
     unsigned int n;
-    uint8_t seedbuf[3 * SEEDBYTES + 2 * CRHBYTES];
+    struct dilithium_consumer_workspace *work = dilithium_consumer(workspace);
     uint8_t *rho, *tr, *key, *mu, *rhoprime;
     uint16_t nonce = 0;
-    polyvecl mat[K], s1, y, z;
-    polyveck t0, s2, w1, w0, h;
-    poly cp;
-    shake256incctx state;
+    polyvecl mat[K];
+  shake256incctx state = { .ctx = work->shake };
 
-    rho = seedbuf;
+    rho = work->seedbuf;
     tr = rho + SEEDBYTES;
     key = tr + SEEDBYTES;
     mu = key + SEEDBYTES;
     rhoprime = mu + CRHBYTES;
-    PQCLEAN_DILITHIUM2_CLEAN_unpack_sk(rho, tr, key, &t0, &s1, &s2, sk);
+    PQCLEAN_DILITHIUM2_CLEAN_unpack_sk(rho, tr, key, &work->t0, &work->s1, &work->s2, sk);
 
     /* Compute CRH(tr, msg) */
-    shake256_inc_init(&state);
+    shake256_inc_ctx_reset(&state);
     shake256_inc_absorb(&state, tr, SEEDBYTES);
     shake256_inc_absorb(&state, m, mlen);
     shake256_inc_finalize(&state);
     shake256_inc_squeeze(mu, CRHBYTES, &state);
-    shake256_inc_ctx_release(&state);
 
-    shake256(rhoprime, CRHBYTES, key, SEEDBYTES + CRHBYTES);
+    shake256_workspace(rhoprime, CRHBYTES, key, SEEDBYTES + CRHBYTES, work->shake);
 
     /* Expand matrix and transform vectors */
     PQCLEAN_DILITHIUM2_CLEAN_polyvec_matrix_expand(mat, rho);
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_ntt(&s1);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_ntt(&s2);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_ntt(&t0);
+    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_ntt(&work->s1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_ntt(&work->s2);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_ntt(&work->t0);
 
 rej:
     /* Sample intermediate vector y */
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_uniform_gamma1(&y, rhoprime, nonce++);
+    for (uint16_t l = 0; l < L; l++)
+        PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_gamma1_workspace(&work->y.vec[l], rhoprime, (uint16_t)(L * nonce + l), work->sample, work->shake);
+    nonce++;
 
     /* Matrix-vector multiplication */
-    z = y;
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_ntt(&z);
-    PQCLEAN_DILITHIUM2_CLEAN_polyvec_matrix_pointwise_montgomery(&w1, mat, &z);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&w1);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&w1);
+    work->z = work->y;
+    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_ntt(&work->z);
+    for (size_t i = 0; i < K; i++)
+        PQCLEAN_DILITHIUM2_CLEAN_polyvecl_pointwise_acc_workspace(&work->w1.vec[i], &mat[i], &work->z, &work->product);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&work->w1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&work->w1);
 
     /* Decompose w and call the random oracle */
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_caddq(&w1);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_decompose(&w1, &w0, &w1);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_pack_w1(sig, &w1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_caddq(&work->w1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_decompose(&work->w1, &work->w0, &work->w1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_pack_w1(work->packed, &work->w1);
 
-    shake256_inc_init(&state);
+    shake256_inc_ctx_reset(&state);
     shake256_inc_absorb(&state, mu, CRHBYTES);
-    shake256_inc_absorb(&state, sig, K * POLYW1_PACKEDBYTES);
+    shake256_inc_absorb(&state, work->packed, K * POLYW1_PACKEDBYTES);
     shake256_inc_finalize(&state);
-    shake256_inc_squeeze(sig, SEEDBYTES, &state);
-    shake256_inc_ctx_release(&state);
-    PQCLEAN_DILITHIUM2_CLEAN_poly_challenge(&cp, sig);
-    PQCLEAN_DILITHIUM2_CLEAN_poly_ntt(&cp);
+    shake256_inc_squeeze(work->packed, SEEDBYTES, &state);
+    PQCLEAN_DILITHIUM2_CLEAN_poly_challenge(&work->cp, work->packed);
+    PQCLEAN_DILITHIUM2_CLEAN_poly_ntt(&work->cp);
 
     /* Compute z, reject if it reveals secret */
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_pointwise_poly_montgomery(&z, &cp, &s1);
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_invntt_tomont(&z);
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_add(&z, &z, &y);
-    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_reduce(&z);
-    if (PQCLEAN_DILITHIUM2_CLEAN_polyvecl_chknorm(&z, GAMMA1 - BETA)) {
+    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_pointwise_poly_montgomery(&work->z, &work->cp, &work->s1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_invntt_tomont(&work->z);
+    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_add(&work->z, &work->z, &work->y);
+    PQCLEAN_DILITHIUM2_CLEAN_polyvecl_reduce(&work->z);
+    if (PQCLEAN_DILITHIUM2_CLEAN_polyvecl_chknorm(&work->z, GAMMA1 - BETA)) {
         goto rej;
     }
 
     /* Check that subtracting cs2 does not change high bits of w and low bits
      * do not reveal secret information */
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_pointwise_poly_montgomery(&h, &cp, &s2);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&h);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_sub(&w0, &w0, &h);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&w0);
-    if (PQCLEAN_DILITHIUM2_CLEAN_polyveck_chknorm(&w0, GAMMA2 - BETA)) {
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_pointwise_poly_montgomery(&work->h, &work->cp, &work->s2);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&work->h);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_sub(&work->w0, &work->w0, &work->h);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&work->w0);
+    if (PQCLEAN_DILITHIUM2_CLEAN_polyveck_chknorm(&work->w0, GAMMA2 - BETA)) {
         goto rej;
     }
 
     /* Compute hints for w1 */
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_pointwise_poly_montgomery(&h, &cp, &t0);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&h);
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&h);
-    if (PQCLEAN_DILITHIUM2_CLEAN_polyveck_chknorm(&h, GAMMA2)) {
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_pointwise_poly_montgomery(&work->h, &work->cp, &work->t0);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_invntt_tomont(&work->h);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_reduce(&work->h);
+    if (PQCLEAN_DILITHIUM2_CLEAN_polyveck_chknorm(&work->h, GAMMA2)) {
         goto rej;
     }
 
-    PQCLEAN_DILITHIUM2_CLEAN_polyveck_add(&w0, &w0, &h);
-    n = PQCLEAN_DILITHIUM2_CLEAN_polyveck_make_hint(&h, &w0, &w1);
+    PQCLEAN_DILITHIUM2_CLEAN_polyveck_add(&work->w0, &work->w0, &work->h);
+    n = PQCLEAN_DILITHIUM2_CLEAN_polyveck_make_hint(&work->h, &work->w0, &work->w1);
     if (n > OMEGA) {
         goto rej;
     }
 
     /* Write signature */
-    PQCLEAN_DILITHIUM2_CLEAN_pack_sig(sig, sig, &z, &h);
+    PQCLEAN_DILITHIUM2_CLEAN_pack_sig(sig, work->packed, &work->z, &work->h);
     *siglen = PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_BYTES;
     return 0;
 }
+
+int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_signature(uint8_t *sig,
+        size_t *siglen,
+        const uint8_t *m,
+        size_t mlen,
+        const uint8_t *sk) {
+    struct dilithium_consumer_workspace work;
+    return PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_signature_workspace(sig, siglen, m, mlen, sk, &work);
+}
+
 
 /*************************************************
 * Name:        PQCLEAN_DILITHIUM2_CLEAN_crypto_sign

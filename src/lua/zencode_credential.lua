@@ -112,39 +112,28 @@ ZEN:add_schema(
 
 -- credential keypair operations
 When("create credential key",function()
-	initkeyring'credential'
-	ACK.keyring.credential = INT.random()
+	createkey'credential'
 end)
 
 When("create credential key with secret key ''",function(sec)
-	initkeyring'credential'
-	local secret = have(sec)
-	ACK.keyring.credential = INT.new(secret)
+	createkey('credential', sec)
 end)
 When("create credential key with secret ''",function(sec)
-	initkeyring'credential'
-	local secret = have(sec)
-	ACK.keyring.credential = INT.new(secret)
+	createkey('credential', sec)
 end)
 
 When("create issuer key",function()
-		initkeyring'issuer'
-		ACK.keyring.issuer = CRED.issuer_keygen()
+		createkey'issuer'
 	end
 )
 
 When("create issuer public key",function()
-	havekey'issuer'
-	ACK.issuer_public_key = {
-	   alpha = G2 * ACK.keyring.issuer.x,
-	   beta = G2 * ACK.keyring.issuer.y
-	}
+	ACK.issuer_public_key = CRED.issuer_public(havekey'issuer')
 	new_codec'issuer public key'
 end)
 
 When("create credential request", function()
-	havekey'credential'
-	ACK.credential_request = CRED.prepare_blind_sign(ACK.keyring.credential)
+	ACK.credential_request = CRED.prepare_blind_sign(havekey('credential'))
 	new_codec('credential request')
 end)
 
@@ -174,35 +163,29 @@ ZEN:add_schema(
 )
 When("create credential signature",function()
 		have 'credential request'
-      havekey'issuer'
-      ACK.credential_signature =
-	 CRED.blind_sign(ACK.keyring.issuer, ACK.credential_request)
-      ACK.verifier = {
-	 alpha = G2 * ACK.keyring.issuer.x,
-	 beta = G2 * ACK.keyring.issuer.y
-      }
+      local issuer = havekey'issuer'
+      ACK.credential_signature = CRED.blind_sign(issuer, ACK.credential_request)
+      ACK.verifier = CRED.issuer_public(issuer)
       new_codec'credential signature'
       new_codec'verifier'
    end
 )
 When("create credentials",function()
       have 'credential signature'
-      havekey'credential'
       -- prepare output with an aggregated sigma credential
       -- requester signs the sigma with private key
       ACK.credentials =
-	 CRED.aggregate_creds(ACK.keyring.credential, {ACK.credential_signature})
+	 CRED.aggregate_creds(havekey('credential'), {ACK.credential_signature})
       new_codec'credentials'
    end
 )
 
 When("aggregate credentials in ''",function(creds)
       local cred_t = have(creds)
-      havekey'credential'
       -- prepare output with an aggregated sigma credential
       -- requester signs the sigma with private key
       ACK.credentials =
-		 CRED.aggregate_creds(ACK.keyring.credential, cred_t)
+		 CRED.aggregate_creds(havekey('credential'), cred_t)
       new_codec'credentials'
    end
 )
@@ -240,9 +223,8 @@ When("create credential proof",function()
 		have 'verifiers'
 		have 'credentials'
 		empty 'credential proof'
-		havekey'credential'
-		ACK.credential_proof =
-			CRED.prove_cred(ACK.verifiers, ACK.credentials, ACK.keyring.credential)
+			ACK.credential_proof =
+			CRED.prove_cred(ACK.verifiers, ACK.credentials, havekey('credential'))
 		new_codec('credential proof')
 	end
 )

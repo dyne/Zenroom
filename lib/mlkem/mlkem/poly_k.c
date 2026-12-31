@@ -106,22 +106,22 @@ void mlk_polyvec_basemul_acc_montgomery_cached(
   __loop__(invariant(i <= MLKEM_N / 2))
   {
     unsigned k;
-    int32_t t[2] = {0};
+    int32_t t0 = 0, t1 = 0;
     for (k = 0; k < MLKEM_K; k++)
     __loop__(
       invariant(k <= MLKEM_K &&
-         t[0] <=    (int32_t) k * 2 * MLKEM_UINT12_LIMIT * 32768  &&
-         t[0] >= - ((int32_t) k * 2 * MLKEM_UINT12_LIMIT * 32768) &&
-         t[1] <=   ((int32_t) k * 2 * MLKEM_UINT12_LIMIT * 32768) &&
-         t[1] >= - ((int32_t) k * 2 * MLKEM_UINT12_LIMIT * 32768)))
+         t0 <=    (int32_t) k * 2 * MLKEM_UINT12_LIMIT * 32768  &&
+         t0 >= - ((int32_t) k * 2 * MLKEM_UINT12_LIMIT * 32768) &&
+         t1 <=   ((int32_t) k * 2 * MLKEM_UINT12_LIMIT * 32768) &&
+         t1 >= - ((int32_t) k * 2 * MLKEM_UINT12_LIMIT * 32768)))
     {
-      t[0] += (int32_t)a->vec[k].coeffs[2 * i + 1] * b_cache->vec[k].coeffs[i];
-      t[0] += (int32_t)a->vec[k].coeffs[2 * i] * b->vec[k].coeffs[2 * i];
-      t[1] += (int32_t)a->vec[k].coeffs[2 * i] * b->vec[k].coeffs[2 * i + 1];
-      t[1] += (int32_t)a->vec[k].coeffs[2 * i + 1] * b->vec[k].coeffs[2 * i];
+      t0 += (int32_t)a->vec[k].coeffs[2 * i + 1] * b_cache->vec[k].coeffs[i];
+      t0 += (int32_t)a->vec[k].coeffs[2 * i] * b->vec[k].coeffs[2 * i];
+      t1 += (int32_t)a->vec[k].coeffs[2 * i] * b->vec[k].coeffs[2 * i + 1];
+      t1 += (int32_t)a->vec[k].coeffs[2 * i + 1] * b->vec[k].coeffs[2 * i];
     }
-    r->coeffs[2 * i + 0] = mlk_montgomery_reduce(t[0]);
-    r->coeffs[2 * i + 1] = mlk_montgomery_reduce(t[1]);
+    r->coeffs[2 * i + 0] = mlk_montgomery_reduce(t0);
+    r->coeffs[2 * i + 1] = mlk_montgomery_reduce(t1);
   }
 }
 
@@ -229,6 +229,19 @@ __contract__(
 #endif
 }
 
+#if MLKEM_K == 2
+MLK_INTERNAL_API
+void mlk_poly_getnoise_eta1_workspace(mlk_poly *r, const uint8_t seed[MLKEM_SYMBYTES],
+                                     uint8_t nonce, uint8_t *input, uint8_t *noise,
+                                     uint64_t ctx[25])
+{
+  memcpy(input, seed, MLKEM_SYMBYTES);
+  input[MLKEM_SYMBYTES] = nonce;
+  mlk_shake256_workspace(noise, MLKEM_ETA1 * MLKEM_N / 4, input, MLKEM_SYMBYTES + 1, ctx);
+  mlk_poly_cbd_eta1(r, noise);
+}
+#endif
+
 MLK_INTERNAL_API
 void mlk_poly_getnoise_eta1_4x(mlk_poly *r0, mlk_poly *r1, mlk_poly *r2,
                                mlk_poly *r3, const uint8_t seed[MLKEM_SYMBYTES],
@@ -304,6 +317,19 @@ __contract__(
 #error "Invalid value of MLKEM_ETA2"
 #endif
 }
+
+#if MLKEM_K == 2
+MLK_INTERNAL_API
+void mlk_poly_getnoise_eta2_workspace(mlk_poly *r, const uint8_t seed[MLKEM_SYMBYTES],
+                                     uint8_t nonce, uint8_t *input, uint8_t *noise,
+                                     uint64_t ctx[25])
+{
+  memcpy(input, seed, MLKEM_SYMBYTES);
+  input[MLKEM_SYMBYTES] = nonce;
+  mlk_shake256_workspace(noise, MLKEM_ETA2 * MLKEM_N / 4, input, MLKEM_SYMBYTES + 1, ctx);
+  mlk_poly_cbd_eta2(r, noise);
+}
+#endif
 
 MLK_INTERNAL_API
 void mlk_poly_getnoise_eta2(mlk_poly *r, const uint8_t seed[MLKEM_SYMBYTES],

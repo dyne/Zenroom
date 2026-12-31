@@ -342,21 +342,23 @@ int ECP_ZZZ_SP_DSA_DET(int sha,octet *S,octet *F,octet *C,octet *D, octet *octU)
 }
 
 /* RFC6979 ECDSA DETERMINISTIC Signature as above, without hash on input (assume as already hashed) */
-int ECP_ZZZ_SP_DSA_DET_NOHASH(int sha, octet *S,octet *H,octet *C,octet *D, int *y_parity)
+int ECP_ZZZ_SP_DSA_DET_USING(int sha, octet *S,octet *H,octet *C,octet *D, int *y_parity, ECP_ZZZ_private_workspace *work)
 // substituted F with H in args
 {
-    BIG_XXX r,s,f,c,d,u,vx,vy;
-    ECP_ZZZ G,V;
+    chunk *r=work->order,*s=work->secret,*f=work->hash,*c=work->r,*d=work->s;
+    chunk *u=work->nonce,*vx=work->x,*vy=work->y;
+    ECP_ZZZ *G=&work->generator,*V=&work->point;
+    if (sha!=SHA256 && sha!=SHA384 && sha!=SHA512) return ECDH_ERROR;
 
-    ECP_ZZZ_generator(&G);
+    ECP_ZZZ_generator(G);
 
     BIG_XXX_rcopy(r,CURVE_Order_ZZZ);
 
     int rBytes = (BIG_XXX_nbits(r) + 7)/8;
 
-    char temp[rBytes], vec[sha], k[sha], ch[rBytes], conc[sha + 1 + (2*rBytes)];
+    if (rBytes>(int)sizeof(work->secret_octets) || S->len>rBytes) return ECDH_ERROR;
 
-    octet octS = {rBytes, sizeof(temp), temp};
+    octet octS = {rBytes, rBytes, work->secret_octets};
     OCT_copy(&octS, S);
     OCT_pad(&octS, rBytes);
 
@@ -367,27 +369,27 @@ int ECP_ZZZ_SP_DSA_DET_NOHASH(int sha, octet *S,octet *H,octet *C,octet *D, int 
     BIG_XXX_fromBytesLen(f,H->val,hlen);
 
 // VEC = V in the paper
-    octet VEC = {0, sizeof(vec), vec};
+    octet VEC = {0, sha, work->vector};
     OCT_jbyte(&VEC, 1, H->len);
 
-    octet K = {0, sizeof(k), k};
+    octet K = {0, sha, work->hmac_key};
     OCT_jint(&K, 0, H->len);
 
 //octH = bits2octet(h1) in the paper
-    octet octH = {rBytes, sizeof(ch), ch};
+    octet octH = {rBytes, rBytes, work->hash_octets};
     BIG_XXX_toBytes(octH.val, f);
     OCT_pad(&octH, rBytes);
 
-    octet CONC = {VEC.len, sizeof(conc), conc};
+    octet CONC = {VEC.len, sha + 1 + 2*rBytes, work->input};
     
     OCT_copy(&CONC, &VEC);
     OCT_jbyte(&CONC, 0, 1);
     OCT_joctet(&CONC, &octS);
     OCT_joctet(&CONC, &octH);
 
-    AMCL_(HMAC)(sha, &CONC, &K, sha, &K);
+    AMCL_(HMAC_WORKSPACE)(sha, &CONC, &K, sha, &K,&work->hmac);
 
-    AMCL_(HMAC)(sha, &VEC, &K, sha, &VEC);
+    AMCL_(HMAC_WORKSPACE)(sha, &VEC, &K, sha, &VEC,&work->hmac);
 
     OCT_clear(&CONC);
 
@@ -396,47 +398,46 @@ int ECP_ZZZ_SP_DSA_DET_NOHASH(int sha, octet *S,octet *H,octet *C,octet *D, int 
     OCT_joctet(&CONC, &octS);
     OCT_joctet(&CONC,&octH);
 
-    AMCL_(HMAC)(sha,&CONC,&K, sha, &K);
-    AMCL_(HMAC)(sha,&VEC,&K, sha, &VEC);
+    AMCL_(HMAC_WORKSPACE)(sha,&CONC,&K, sha, &K,&work->hmac);
+    AMCL_(HMAC_WORKSPACE)(sha,&VEC,&K, sha, &VEC,&work->hmac);
 
     char check_k;
 
     do {
-        char t[2*rBytes];
-        octet T = {VEC.len,sizeof(t), t};
-        AMCL_(HMAC)(sha,&VEC,&K, sha, &VEC);
+        octet T = {VEC.len,2*rBytes, work->nonce_octets};
+        AMCL_(HMAC_WORKSPACE)(sha,&VEC,&K, sha, &VEC,&work->hmac);
         OCT_copy(&T, &VEC);
 
         while (T.len < rBytes) {
-            AMCL_(HMAC)(sha,&VEC,&K, sha, &VEC);
+            AMCL_(HMAC_WORKSPACE)(sha,&VEC,&K, sha, &VEC,&work->hmac);
             OCT_joctet(&T,&VEC);
         }
 
         BIG_XXX_fromBytesLen(u, T.val, rBytes); //u = k in the paper
 
-        ECP_ZZZ_copy(&V,&G);
-        ECP_ZZZ_mul(&V,u);
-        ECP_ZZZ_get(vx,vy, &V);
+        ECP_ZZZ_copy(V,G);
+        ECP_ZZZ_mul_using(V,u,&work->mul);
+        ECP_ZZZ_get(vx,vy, V);
         BIG_XXX_copy(c,vx);
-        BIG_XXX_mod(c,r);
+        BIG_XXX_mod_workspace(c,r,work->arithmetic);
 
         check_k = BIG_XXX_iszilch(u) || BIG_XXX_comp(u, r) >= 0 || BIG_XXX_iszilch(c);
         if(check_k){
-            octet CONC2 = {0, sizeof(t),t};
+            octet CONC2 = {0, 2*rBytes,work->nonce_octets};
             OCT_copy(&CONC2, &VEC);
             OCT_jbyte(&CONC2, 0, 1);
-            AMCL_(HMAC)(sha,&CONC2,&K, sha, &K);
-            AMCL_(HMAC)(sha,&VEC,&K, sha, &VEC);
+            AMCL_(HMAC_WORKSPACE)(sha,&CONC2,&K, sha, &K,&work->hmac);
+            AMCL_(HMAC_WORKSPACE)(sha,&VEC,&K, sha, &VEC,&work->hmac);
         }
 
     } while(check_k);
     
-    BIG_XXX_invmodp(u,u,r);
-    BIG_XXX_modmul(d,s,c,r);
+    BIG_XXX_invmodp_workspace(u,u,r,work->arithmetic);
+    BIG_XXX_modmul_workspace(d,s,c,r,work->arithmetic,work->reduce);
 
     BIG_XXX_add(d,f,d);
 
-    BIG_XXX_modmul(d,u,d,r);
+    BIG_XXX_modmul_workspace(d,u,d,r,work->arithmetic,work->reduce);
     if (BIG_XXX_iszilch(d)) return ECDH_ERROR;
 
     if(y_parity) {
@@ -450,6 +451,13 @@ int ECP_ZZZ_SP_DSA_DET_NOHASH(int sha, octet *S,octet *H,octet *C,octet *D, int 
 
     return 0;
 }
+
+int ECP_ZZZ_SP_DSA_DET_NOHASH(int sha,octet *S,octet *H,octet *C,octet *D,int *y_parity)
+{
+    ECP_ZZZ_private_workspace work;
+    return ECP_ZZZ_SP_DSA_DET_USING(sha,S,H,C,D,y_parity,&work);
+}
+
 
 /* IEEE ECDSA Signature as above, without hash on input (assume as already hashed) */
 int ECP_ZZZ_SP_DSA_NOHASH(int sha,csprng *RNG,octet *K,octet *S,octet *H,octet *C,octet *D, int *y_parity)

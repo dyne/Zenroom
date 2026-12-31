@@ -55,42 +55,63 @@ local function _neq(left, right)
   end
 end
 
+local function kem_ref(name)
+    local ref = ZEN.keyring_kem_ref(uscore(name), WHO and uscore(WHO))
+    if ref and ACK[uscore(name)] ~= nil then
+        error('Guarded KEM name collides with an ordinary value: ' .. name, 2)
+    end
+    return ref
+end
+
+local function kem_comparison(left, right, l, r)
+    if left then return ZEN.keyring_kem_equal(left, right or have(r)) end
+    return ZEN.keyring_kem_equal(right, have(l))
+end
+
 IfWhen("verify '' is equal to ''",function(l, r)
-    local left = have(l)
-    local right = have(r)
+    local left, right = kem_ref(l), kem_ref(r)
+    local equal
+    if left or right then equal = kem_comparison(left, right, l, r)
+    else equal = _eq(have(l), have(r)) end
     zencode_assert(
-      _eq(left, right),
+      equal,
       'Verification fail: elements are not equal: ' .. l .. ' == ' .. r
     )
 end)
 
 IfWhen("verify '' is not equal to ''",function(l, r)
-    local left = have(l)
-    local right = have(r)
+    local left, right = kem_ref(l), kem_ref(r)
+    local unequal
+    if left or right then unequal = not kem_comparison(left, right, l, r)
+    else unequal = _neq(have(l), have(r)) end
     zencode_assert(
-      _neq(left, right),
+      unequal,
       'Verification fail: elements are equal: ' .. l .. ' == ' .. r
     )
 end)
 
 -- comparison inside dictionary
 IfWhen("verify '' is equal to '' in ''",function(l, tr, tt)
-    local left = have(l)
-    local tab = have(tt)
-    local right = tab[tr]
+    local guarded = kem_ref(l)
+    local right = have(tt)[tr]
+    local verified
+    if guarded then verified = ZEN.keyring_kem_equal(guarded, right)
+    else verified = _eq(have(l), right) end
     zencode_assert(
-      _eq(left, right),
+      verified,
       'Verification fail: elements are not equal: ' ..
         l .. ' == ' .. tt .. '.' .. tr
     )
 end)
 
 IfWhen("verify '' is not equal to '' in ''",function(l, tr, tt)
-    local left = have(l)
-    local tab = have(tt)
-    local right = tab[tr]
+    local guarded = kem_ref(l)
+    local right = have(tt)[tr]
+    local verified
+    if guarded then verified = not ZEN.keyring_kem_equal(guarded, right)
+    else verified = _neq(have(l), right) end
     zencode_assert(
-      _neq(left, right),
+      verified,
       'Verification fail: elements are equal: ' ..
         l .. ' == ' .. tt .. '.' .. tr
     )

@@ -64,6 +64,22 @@ typedef struct
     BIG_XXX c[FFLEN_WWW/2];  /**< 1/p mod q */
 } rsa_private_key_WWW;
 
+typedef struct
+{
+    BIG_XXX t[HFLEN_WWW], p1[HFLEN_WWW], q1[HFLEN_WWW];
+    FF_WWW_key_workspace field;
+} RSA_WWW_key_workspace;
+
+typedef struct
+{
+    BIG_XXX input[FFLEN_WWW], product[FFLEN_WWW], jp[HFLEN_WWW], jq[HFLEN_WWW];
+    FF_WWW_key_workspace field;
+} RSA_WWW_private_workspace;
+
+extern void RSA_WWW_DECRYPT_WORKSPACE(rsa_private_key_WWW *priv,octet *input,octet *output,
+                                       RSA_WWW_private_workspace *work);
+
+
 /* RSA Auxiliary Functions */
 
 /**	@brief RSA Key Pair Generator
@@ -76,6 +92,8 @@ typedef struct
         @param Q Inpuy prime number. Used when R is equal to NULL for testing
  */
 extern void RSA_WWW_KEY_PAIR(csprng *R,sign32 e,rsa_private_key_WWW* PRIV,rsa_public_key_WWW* PUB,octet *P, octet* Q);
+extern void RSA_WWW_KEY_PAIR_WORKSPACE(csprng *rng,sign32 e,rsa_private_key_WWW *priv,
+        rsa_public_key_WWW *pub,octet *p,octet *q,RSA_WWW_key_workspace *work);
 
 /**	@brief RSA encryption of suitably padded plaintext
  *

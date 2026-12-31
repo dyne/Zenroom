@@ -16,6 +16,19 @@ typedef struct
   mlk_poly vec[MLKEM_K];
 } MLK_ALIGN mlk_polyvec;
 
+#if MLKEM_K == 2
+#define mlk_poly_getnoise_eta2_workspace MLK_NAMESPACE_K(poly_getnoise_eta2_workspace)
+MLK_INTERNAL_API
+void mlk_poly_getnoise_eta2_workspace(mlk_poly *r, const uint8_t seed[MLKEM_SYMBYTES],
+                                     uint8_t nonce, uint8_t *input, uint8_t *noise,
+                                     uint64_t ctx[25]);
+#define mlk_poly_getnoise_eta1_workspace MLK_NAMESPACE_K(poly_getnoise_eta1_workspace)
+MLK_INTERNAL_API
+void mlk_poly_getnoise_eta1_workspace(mlk_poly *r, const uint8_t seed[MLKEM_SYMBYTES],
+                                     uint8_t nonce, uint8_t *input, uint8_t *noise,
+                                     uint64_t ctx[25]);
+#endif
+
 #define mlk_polyvec_mulcache MLK_ADD_LEVEL(mlk_polyvec_mulcache)
 typedef struct
 {

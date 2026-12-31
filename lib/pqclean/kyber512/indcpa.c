@@ -202,41 +202,61 @@ void PQCLEAN_KYBER512_CLEAN_gen_matrix(polyvec *a, const uint8_t seed[KYBER_SYMB
 *              - uint8_t *sk: pointer to output private key
                               (of length KYBER_INDCPA_SECRETKEYBYTES bytes)
 **************************************************/
-void PQCLEAN_KYBER512_CLEAN_indcpa_keypair_derand(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
-        uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES], const uint8_t coins[KYBER_SYMBYTES]) {
-    unsigned int i;
-    uint8_t buf[2 * KYBER_SYMBYTES];
-    const uint8_t *publicseed = buf;
-    const uint8_t *noiseseed = buf + KYBER_SYMBYTES;
-    uint8_t nonce = 0;
-    polyvec a[KYBER_K], e, pkpv, skpv;
+struct kyber_keygen_workspace {
+    uint8_t seed[2 * KYBER_SYMBYTES];
+    uint8_t noise[KYBER_ETA1 * KYBER_N / 4];
+    uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)];
+    polyvec e, pkpv, skpv;
+    poly product;
+};
 
-    memcpy(buf, coins, KYBER_SYMBYTES);
-    hash_g(buf, buf, KYBER_SYMBYTES);
+size_t PQCLEAN_KYBER512_CLEAN_indcpa_workspace_bytes(void) {
+    return sizeof(struct kyber_keygen_workspace);
+}
+
+void PQCLEAN_KYBER512_CLEAN_indcpa_keypair_workspace(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
+        uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES], const uint8_t coins[KYBER_SYMBYTES], void *workspace) {
+    struct kyber_keygen_workspace *work = workspace;
+    unsigned int i;
+    const uint8_t *publicseed = work->seed;
+    const uint8_t *noiseseed = work->seed + KYBER_SYMBYTES;
+    uint8_t nonce = 0;
+    polyvec a[KYBER_K];
+
+    sha3_512_workspace(work->seed, coins, KYBER_SYMBYTES, work->sponge);
 
     gen_a(a, publicseed);
 
     for (i = 0; i < KYBER_K; i++) {
-        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1(&skpv.vec[i], noiseseed, nonce++);
+        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1_workspace(&work->skpv.vec[i],
+                noiseseed, nonce++, work->noise, work->sponge);
     }
     for (i = 0; i < KYBER_K; i++) {
-        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1(&e.vec[i], noiseseed, nonce++);
+        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1_workspace(&work->e.vec[i],
+                noiseseed, nonce++, work->noise, work->sponge);
     }
 
-    PQCLEAN_KYBER512_CLEAN_polyvec_ntt(&skpv);
-    PQCLEAN_KYBER512_CLEAN_polyvec_ntt(&e);
+    PQCLEAN_KYBER512_CLEAN_polyvec_ntt(&work->skpv);
+    PQCLEAN_KYBER512_CLEAN_polyvec_ntt(&work->e);
 
     // matrix-vector multiplication
     for (i = 0; i < KYBER_K; i++) {
-        PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_montgomery(&pkpv.vec[i], &a[i], &skpv);
-        PQCLEAN_KYBER512_CLEAN_poly_tomont(&pkpv.vec[i]);
+        PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_workspace(&work->pkpv.vec[i], &a[i],
+                &work->skpv, &work->product);
+        PQCLEAN_KYBER512_CLEAN_poly_tomont(&work->pkpv.vec[i]);
     }
 
-    PQCLEAN_KYBER512_CLEAN_polyvec_add(&pkpv, &pkpv, &e);
-    PQCLEAN_KYBER512_CLEAN_polyvec_reduce(&pkpv);
+    PQCLEAN_KYBER512_CLEAN_polyvec_add(&work->pkpv, &work->pkpv, &work->e);
+    PQCLEAN_KYBER512_CLEAN_polyvec_reduce(&work->pkpv);
 
-    pack_sk(sk, &skpv);
-    pack_pk(pk, &pkpv, publicseed);
+    pack_sk(sk, &work->skpv);
+    pack_pk(pk, &work->pkpv, publicseed);
+}
+
+void PQCLEAN_KYBER512_CLEAN_indcpa_keypair_derand(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
+        uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES], const uint8_t coins[KYBER_SYMBYTES]) {
+    struct kyber_keygen_workspace work;
+    PQCLEAN_KYBER512_CLEAN_indcpa_keypair_workspace(pk, sk, coins, &work);
 }
 
 void PQCLEAN_KYBER512_CLEAN_indcpa_keypair(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
@@ -261,48 +281,67 @@ void PQCLEAN_KYBER512_CLEAN_indcpa_keypair(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTE
 *                                      (of length KYBER_SYMBYTES) to deterministically
 *                                      generate all randomness
 **************************************************/
-void PQCLEAN_KYBER512_CLEAN_indcpa_enc(uint8_t c[KYBER_INDCPA_BYTES],
+struct kyber_consumer_workspace {
+    polyvec sp, ep, b, skpv;
+    poly v, k, epp, product;
+    uint8_t noise[KYBER_ETA1 * KYBER_N / 4];
+    uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)];
+};
+
+size_t PQCLEAN_KYBER512_CLEAN_indcpa_consumer_bytes(void) {
+    return sizeof(struct kyber_consumer_workspace);
+}
+
+void PQCLEAN_KYBER512_CLEAN_indcpa_enc_workspace(uint8_t c[KYBER_INDCPA_BYTES],
                                        const uint8_t m[KYBER_INDCPA_MSGBYTES],
                                        const uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
-                                       const uint8_t coins[KYBER_SYMBYTES]) {
+                                       const uint8_t coins[KYBER_SYMBYTES], void *workspace) {
     unsigned int i;
     uint8_t seed[KYBER_SYMBYTES];
     uint8_t nonce = 0;
-    polyvec sp, pkpv, ep, at[KYBER_K], b;
-    poly v, k, epp;
+    polyvec pkpv, at[KYBER_K];
+    struct kyber_consumer_workspace *work = workspace;
 
     unpack_pk(&pkpv, seed, pk);
-    PQCLEAN_KYBER512_CLEAN_poly_frommsg(&k, m);
+    PQCLEAN_KYBER512_CLEAN_poly_frommsg(&work->k, m);
     gen_at(at, seed);
 
     for (i = 0; i < KYBER_K; i++) {
-        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1(sp.vec + i, coins, nonce++);
+        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1_workspace(work->sp.vec + i, coins, nonce++, work->noise, work->sponge);
     }
     for (i = 0; i < KYBER_K; i++) {
-        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2(ep.vec + i, coins, nonce++);
+        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2_workspace(work->ep.vec + i, coins, nonce++, work->noise, work->sponge);
     }
-    PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2(&epp, coins, nonce++);
+    PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2_workspace(&work->epp, coins, nonce++, work->noise, work->sponge);
 
-    PQCLEAN_KYBER512_CLEAN_polyvec_ntt(&sp);
+    PQCLEAN_KYBER512_CLEAN_polyvec_ntt(&work->sp);
 
     // matrix-vector multiplication
     for (i = 0; i < KYBER_K; i++) {
-        PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_montgomery(&b.vec[i], &at[i], &sp);
+        PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_workspace(&work->b.vec[i], &at[i], &work->sp, &work->product);
     }
 
-    PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_montgomery(&v, &pkpv, &sp);
+    PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_workspace(&work->v, &pkpv, &work->sp, &work->product);
 
-    PQCLEAN_KYBER512_CLEAN_polyvec_invntt_tomont(&b);
-    PQCLEAN_KYBER512_CLEAN_poly_invntt_tomont(&v);
+    PQCLEAN_KYBER512_CLEAN_polyvec_invntt_tomont(&work->b);
+    PQCLEAN_KYBER512_CLEAN_poly_invntt_tomont(&work->v);
 
-    PQCLEAN_KYBER512_CLEAN_polyvec_add(&b, &b, &ep);
-    PQCLEAN_KYBER512_CLEAN_poly_add(&v, &v, &epp);
-    PQCLEAN_KYBER512_CLEAN_poly_add(&v, &v, &k);
-    PQCLEAN_KYBER512_CLEAN_polyvec_reduce(&b);
-    PQCLEAN_KYBER512_CLEAN_poly_reduce(&v);
+    PQCLEAN_KYBER512_CLEAN_polyvec_add(&work->b, &work->b, &work->ep);
+    PQCLEAN_KYBER512_CLEAN_poly_add(&work->v, &work->v, &work->epp);
+    PQCLEAN_KYBER512_CLEAN_poly_add(&work->v, &work->v, &work->k);
+    PQCLEAN_KYBER512_CLEAN_polyvec_reduce(&work->b);
+    PQCLEAN_KYBER512_CLEAN_poly_reduce(&work->v);
 
-    pack_ciphertext(c, &b, &v);
+    pack_ciphertext(c, &work->b, &work->v);
 }
+
+void PQCLEAN_KYBER512_CLEAN_indcpa_enc(uint8_t c[KYBER_INDCPA_BYTES],
+        const uint8_t m[KYBER_INDCPA_MSGBYTES], const uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
+        const uint8_t coins[KYBER_SYMBYTES]) {
+    struct kyber_consumer_workspace work;
+    PQCLEAN_KYBER512_CLEAN_indcpa_enc_workspace(c, m, pk, coins, &work);
+}
+
 
 /*************************************************
 * Name:        PQCLEAN_KYBER512_CLEAN_indcpa_dec
@@ -317,21 +356,26 @@ void PQCLEAN_KYBER512_CLEAN_indcpa_enc(uint8_t c[KYBER_INDCPA_BYTES],
 *              - const uint8_t *sk: pointer to input secret key
 *                                   (of length KYBER_INDCPA_SECRETKEYBYTES)
 **************************************************/
-void PQCLEAN_KYBER512_CLEAN_indcpa_dec(uint8_t m[KYBER_INDCPA_MSGBYTES],
+void PQCLEAN_KYBER512_CLEAN_indcpa_dec_workspace(uint8_t m[KYBER_INDCPA_MSGBYTES],
                                        const uint8_t c[KYBER_INDCPA_BYTES],
-                                       const uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES]) {
-    polyvec b, skpv;
-    poly v, mp;
+                                       const uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES], void *workspace) {
+    struct kyber_consumer_workspace *work = workspace;
 
-    unpack_ciphertext(&b, &v, c);
-    unpack_sk(&skpv, sk);
+    unpack_ciphertext(&work->b, &work->v, c);
+    unpack_sk(&work->skpv, sk);
 
-    PQCLEAN_KYBER512_CLEAN_polyvec_ntt(&b);
-    PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_montgomery(&mp, &skpv, &b);
-    PQCLEAN_KYBER512_CLEAN_poly_invntt_tomont(&mp);
+    PQCLEAN_KYBER512_CLEAN_polyvec_ntt(&work->b);
+    PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_workspace(&work->k, &work->skpv, &work->b, &work->product);
+    PQCLEAN_KYBER512_CLEAN_poly_invntt_tomont(&work->k);
 
-    PQCLEAN_KYBER512_CLEAN_poly_sub(&mp, &v, &mp);
-    PQCLEAN_KYBER512_CLEAN_poly_reduce(&mp);
+    PQCLEAN_KYBER512_CLEAN_poly_sub(&work->k, &work->v, &work->k);
+    PQCLEAN_KYBER512_CLEAN_poly_reduce(&work->k);
 
-    PQCLEAN_KYBER512_CLEAN_poly_tomsg(m, &mp);
+    PQCLEAN_KYBER512_CLEAN_poly_tomsg(m, &work->k);
+}
+
+void PQCLEAN_KYBER512_CLEAN_indcpa_dec(uint8_t m[KYBER_INDCPA_MSGBYTES],
+        const uint8_t c[KYBER_INDCPA_BYTES], const uint8_t sk[KYBER_INDCPA_SECRETKEYBYTES]) {
+    struct kyber_consumer_workspace work;
+    PQCLEAN_KYBER512_CLEAN_indcpa_dec_workspace(m, c, sk, &work);
 }

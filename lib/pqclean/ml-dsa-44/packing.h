@@ -17,6 +17,15 @@ void pack_sk(uint8_t sk[CRYPTO_SECRETKEYBYTES],
              const polyvecl *s1,
              const polyveck *s2);
 
+union mldsa_pack_workspace {
+  uint8_t bytes[8];
+  uint32_t words[8];
+};
+#define pack_sk_workspace DILITHIUM_NAMESPACE(pack_sk_workspace)
+void pack_sk_workspace(uint8_t sk[CRYPTO_SECRETKEYBYTES], const uint8_t rho[SEEDBYTES],
+        const uint8_t tr[TRBYTES], const uint8_t key[SEEDBYTES], const polyveck *t0,
+        const polyvecl *s1, const polyveck *s2, union mldsa_pack_workspace *work);
+
 #define pack_sig DILITHIUM_NAMESPACE(pack_sig)
 void pack_sig(uint8_t sig[CRYPTO_BYTES], const uint8_t c[CTILDEBYTES], const polyvecl *z, const polyveck *h);
 

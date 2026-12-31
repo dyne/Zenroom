@@ -12,6 +12,9 @@
 
 /* Disabled: use the caller-randomized keypair API exposed by the integration. */
 int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_keypair(uint8_t *pk, uint8_t *sk);
+size_t PQCLEAN_DILITHIUM2_CLEAN_keypair_workspace_bytes(void);
+int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_keypair_workspace(uint8_t *pk, uint8_t *sk,
+        const uint8_t seed[32], void *workspace);
 
 int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_signature(
     uint8_t *sig, size_t *siglen,

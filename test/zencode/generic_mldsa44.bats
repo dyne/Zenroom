@@ -37,18 +37,8 @@ EOF
     save_output bob_pubkey.json
 }
 
-@test "check that secret key doesn't changes on pubkey generation" {
-    cat << EOF | zexe keygen_immutable.zen
-Scenario qp
-Given I am known as 'Carl'
-When I create the mldsa44 key
-and I copy the 'mldsa44' from 'keyring' to 'mldsa44 before'
-and I create the mldsa44 public key
-and I copy the 'mldsa44' from 'keyring' to 'mldsa44 after'
-and I verify 'mldsa44 before' is equal to 'mldsa44 after'
-Then print 'mldsa44 before' as 'hex'
-and print 'mldsa44 after' as 'hex'
-EOF
+@test "public key generation preserves the guarded slot" {
+    assert_guarded_key_immutable qp "mldsa44" keygen_immutable.zen
 }
 
 @test "Alice signs a message" {

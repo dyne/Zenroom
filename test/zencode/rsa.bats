@@ -144,13 +144,14 @@ EOF
 }
 
 @test "Alice signs a big file" {
-    cat <<EOF | $ZENROOM_EXECUTABLE -z > bigfile_rsa.json
+    cat > "$TMP/generate_rsa_bigfile.zen" <<EOF
 Rule check version 4.32.6
 Given Nothing
 When I create the random object of '1000000' bytes
 and I rename 'random object' to 'bigfile'
 Then print the 'bigfile' as 'base64'
 EOF
+    "$ZENROOM_EXECUTABLE" -z "$TMP/generate_rsa_bigfile.zen" > bigfile_rsa.json
 
     cat <<EOF | zexe sign_rsa_bigfile.zen alice_rsa_keys.json bigfile_rsa.json
 Rule check version 4.32.6

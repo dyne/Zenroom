@@ -7,9 +7,9 @@
 #include <limits.h>
 #include <string.h>
 
-#if !defined(ARCH_CORTEX) && !defined(__EMSCRIPTEN__)
+#if !defined(ARCH_CORTEX)
 #include <unistd.h>
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include <pthread.h>
 #include <signal.h>
 #endif
@@ -23,7 +23,9 @@ static const unsigned char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr
 extern const char b58digits_ordered[];
 
 static bool emit_encoded(const struct zen_keyring_emitter *out, const unsigned char *data,
-			 size_t len, unsigned char *work, size_t work_size, bool hexadecimal) {
+			 size_t len, unsigned char *work, size_t work_size, bool hexadecimal, bool url) {
+	static const unsigned char url64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+	const unsigned char *alphabet = url ? url64 : b64;
 	const size_t width = hexadecimal ? 2 : 4;
 	if(work_size < width) return false;
 	size_t n = 0;
@@ -41,10 +43,10 @@ static bool emit_encoded(const struct zen_keyring_emitter *out, const unsigned c
 			unsigned int a = data[0];
 			unsigned int b = len > 1 ? data[1] : 0;
 			unsigned int c = len > 2 ? data[2] : 0;
-			work[n++] = b64[a >> 2];
-			work[n++] = b64[((a & 3) << 4) | (b >> 4)];
-			work[n++] = len > 1 ? b64[((b & 15) << 2) | (c >> 6)] : '=';
-			work[n++] = len > 2 ? b64[c & 63] : '=';
+			work[n++] = alphabet[a >> 2];
+			work[n++] = alphabet[((a & 3) << 4) | (b >> 4)];
+			if(len > 1 || !url) work[n++] = len > 1 ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
+			if(len > 2 || !url) work[n++] = len > 2 ? alphabet[c & 63] : '=';
 			size_t consumed = len < 3 ? len : 3;
 			data += consumed;
 			len -= consumed;
@@ -83,6 +85,17 @@ static bool emit_base58(const struct zen_keyring_emitter *out, const unsigned ch
 	return out->write(out->arg, work, zeros + used);
 }
 
+bool zen_keyring_emit_encoded(
+	const struct zen_keyring_emitter *out, const unsigned char *data, size_t len,
+	unsigned char *work, size_t work_size, const char *encoding) {
+	if(!encoding || !strcmp(encoding, "base64"))
+		return emit_encoded(out, data, len, work, work_size, false, false);
+	if(!strcmp(encoding, "url64")) return emit_encoded(out, data, len, work, work_size, false, true);
+	if(!strcmp(encoding, "hex")) return emit_encoded(out, data, len, work, work_size, true, false);
+	if(!strcmp(encoding, "base58")) return emit_base58(out, data, len, work, work_size);
+	return false;
+}
+
 struct export_wif {
 	hash256 hash;
 	char digest[32];
@@ -111,11 +124,11 @@ bool zen_keyring_emit_value(const struct zen_keyring_emitter *out, enum zen_keyr
 	switch(zen_keyring_wire_encoding(type)) {
 	case WIRE_BIG:
 		while(len > 1 && *data == 0) { ++data; --len; }
-		return emit_encoded(out, data, len, work, work_size, false);
+		return emit_encoded(out, data, len, work, work_size, false, false);
 	case WIRE_B64:
-		return emit_encoded(out, data, len, work, work_size, false);
+		return emit_encoded(out, data, len, work, work_size, false, false);
 	case WIRE_HEX:
-		return emit_encoded(out, data, len, work, work_size, true);
+		return emit_encoded(out, data, len, work, work_size, true, false);
 	case WIRE_B58:
 		return emit_base58(out, data, len, work, work_size);
 	case WIRE_WIF:
@@ -146,12 +159,12 @@ bool zen_keyring_emit_label(const struct zen_keyring_emitter *out, const char *l
 
 size_t zen_keyring_stdout_write(void *unused, const unsigned char *data, size_t size) {
 	(void)unused;
-#if defined(ARCH_CORTEX) || defined(__EMSCRIPTEN__)
+#if defined(ARCH_CORTEX)
 	(void)data;
 	(void)size;
 	return 0;
 #else
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 	/* A broken pipe must reach the request cleanup. Preserve the calling
 	 * thread's signal mask and any SIGPIPE it already had pending. */
 	sigset_t pipes, saved, pending;
@@ -167,7 +180,7 @@ size_t zen_keyring_stdout_write(void *unused, const unsigned char *data, size_t 
 	do {
 		n = write(STDOUT_FILENO, data, size > INT_MAX ? INT_MAX : size);
 	} while(n < 0 && errno == EINTR);
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 	if(n < 0 && errno == EPIPE && !already_pending && !sigpending(&pending) &&
 	   sigismember(&pending, SIGPIPE) == 1) {
 		int signal;

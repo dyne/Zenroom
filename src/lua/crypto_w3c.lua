@@ -157,11 +157,12 @@ end
 
 -- create a jwk encoded key starting from the realtive sk/pk
 -- @param alg alg in jwk
--- @param sk_falg sk flag, if true the alg sk will be inserted in the jwk
+-- @param sk_flag legacy private-export flag, unsupported for guarded keys
 -- @param pk a specific public key to be used
 -- @return jwk as a string dictionary (need to be transformed in octet before store in ACK)
 function W3C.create_string_jwk(alg, sk_flag, pk)
     if sk_flag and pk then error('JWK can not be created with zenroom sk and custom pk', 2) end
+    if sk_flag then error('Guarded private JWK requires an authorized Zencode export', 2) end
     if alg ~= 'ES256K' and alg ~= 'ES256' and alg ~= 'RS256' then error(alg.. ' not yet supported by zenroom jwk', 2) end
     
     local jwk = {}
@@ -170,22 +171,15 @@ function W3C.create_string_jwk(alg, sk_flag, pk)
         jwk.kty = 'RSA'
         local rsa = require_once('rsa')
         local pub
-        local sk = ACK.keyring and ACK.keyring.rsa
+        local sk = not pk and mayhavekey('rsa')
         -- explicit pk
         if pk then
             pub = have(pk)
         -- sk found
         elseif sk then
-            if sk_flag then
-                -- rsa pubgen consumes the sk octet, so we need to create a copy of it for the jwk export
-                jwk.d = O.to_url64(O.copy(sk, 0, #sk))
-            end
-            pub = rsa.pubgen(O.copy(sk, 0, #sk))
+            pub = rsa.pubgen(sk)
         -- sk not found search for default public key
         else
-            if sk_flag then
-                error('Private key for RS256 not found in the keyring', 2)
-            end
             pub = have('rsa_public_key')
         end
         local n, e = rsa.public_ne(pub)
@@ -215,19 +209,17 @@ function W3C.create_string_jwk(alg, sk_flag, pk)
     else
         local sk, pub_f
         if alg == 'ES256K' then
-            sk = ACK.keyring and ACK.keyring.ecdh
+            sk = mayhavekey('ecdh')
             pub_f = require_once_fun('ecdh', 'pubgen')
         else
-            sk = ACK.keyring and ACK.keyring.es256
+            sk = mayhavekey('es256')
             pub_f = require_once_fun('es256', 'pubgen')
         end
         -- sk found
         if sk then
-            if sk_flag then jwk.d = O.to_url64(sk) end
             pub = pub_f(sk)
         -- sk not found search for default public key
         else
-            if sk_flag then error('Private key for '..alg..' algorithm not found in the keyring', 2) end
             local pub_codec
             pub, pub_codec = have(alg_to_pk[alg])
             if alg_to_pk[alg] ~= pub_codec.schema then

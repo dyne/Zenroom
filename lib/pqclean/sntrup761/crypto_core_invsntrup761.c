@@ -1,5 +1,6 @@
 #include "crypto_core_invsntrup761.h"
 #include "params.h"
+#include "keypair_workspace.h"
 
 
 #define int8 int8_t
@@ -60,9 +61,10 @@ static Fq Fq_recip(Fq a1) {
 
 /* out = 1/(3*in) in Rq */
 /* outbytes[2*p] is 0 if recip succeeded; else -1 */
-int PQCLEAN_SNTRUP761_CLEAN_crypto_core_invsntrup761(unsigned char *outbytes, const unsigned char *inbytes) {
-    small *in = (void *) inbytes;
-    Fq out[p], f[p + 1], g[p + 1], v[p + 1], r[p + 1];
+int PQCLEAN_SNTRUP761_CLEAN_inv_workspace(unsigned char *outbytes, const unsigned char *inbytes,
+        struct sntrup_inv_workspace *work) {
+    const small *in = (const small *) inbytes;
+    Fq *out = work->out, *f = work->f, *g = work->g, *v = work->v, *r = work->r;
     int i, loop, delta;
     int swap, t;
     int32 f0, g0;
@@ -129,4 +131,9 @@ int PQCLEAN_SNTRUP761_CLEAN_crypto_core_invsntrup761(unsigned char *outbytes, co
     crypto_encode_pxint16(outbytes, out);
     outbytes[2 * p] = (unsigned char) int16_nonzero_mask((int16) delta);
     return 0;
+}
+
+int PQCLEAN_SNTRUP761_CLEAN_crypto_core_invsntrup761(unsigned char *outbytes, const unsigned char *inbytes) {
+    struct sntrup_inv_workspace work;
+    return PQCLEAN_SNTRUP761_CLEAN_inv_workspace(outbytes, inbytes, &work);
 }

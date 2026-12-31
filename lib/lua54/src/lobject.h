@@ -728,6 +728,11 @@ typedef union Node {
 ** is zero); 'alimit' is then used as a hint for #t.
 */
 
+/* The spare fast-TM cache bit seals Zenroom's native userdata identities. */
+#define SEALED_UDATA_MT (1u << 6)
+#define sealeduserdata(o) (ttisfulluserdata(o) && uvalue(o)->metatable && \
+                           (uvalue(o)->metatable->flags & SEALED_UDATA_MT))
+
 #define BITRAS		(1 << 7)
 #define isrealasize(t)		(!((t)->flags & BITRAS))
 #define setrealasize(t)		((t)->flags &= cast_byte(~BITRAS))
@@ -739,6 +744,8 @@ typedef struct Table {
   lu_byte flags;  /* 1<<p means tagmethod(p) is not present */
   lu_byte lsizenode;  /* log2 of size of 'node' array */
   unsigned int alimit;  /* "limit" of 'array' array */
+  unsigned int zenheap;  /* generation of the protected Zencode HEAP */
+  unsigned int zenvisit;  /* most recent validation pass */
   TValue *array;  /* array part */
   Node *node;
   Node *lastfree;  /* any free position is before this position */

@@ -116,11 +116,9 @@ ZEN:add_schema(
 )
 
 When("create petition ''",function(uid)
-		havekey'credential'
-		-- zencode_assert(ACK.keyring.credential,"Credential key not found")
 		ACK.petition = {
 			uid = OCTET.from_string(uid), -- TODO: take UID from HEAP not STACK
-			owner = ECP.generator() * ACK.keyring.credential,
+			owner = ECP.guarded_multiply(ECP.generator(), havekey'credential'),
 			scores = {
 				pos = {
 					left = ECP.infinity(),
@@ -163,7 +161,6 @@ end)
 When("create petition signature ''",function(uid)
 		have'credentials'
 		have'issuer public key'
-		havekey'credential'
 		local Theta
 		local zeta
 		local ack_uid = OCTET.from_string(uid)
@@ -171,7 +168,7 @@ When("create petition signature ''",function(uid)
 			CRED.prove_cred_uid(
 			ACK.issuer_public_key,
 			ACK.credentials,
-			ACK.keyring.credential,
+			havekey('credential'),
 			ack_uid
 		)
 		ACK.petition_signature = {
@@ -236,11 +233,10 @@ When("add signature to petition",function()
 end)
 
 When("create a petition tally",function()
-		havekey'credential'
 		zencode_assert(ACK.petition, 'Petition not found')
 		ACK.petition_tally =
 			PET.prove_tally_petition(
-			ACK.keyring.credential,
+			havekey('credential'),
 			ACK.petition.scores
 		)
 		ACK.petition_tally.uid = ACK.petition.uid

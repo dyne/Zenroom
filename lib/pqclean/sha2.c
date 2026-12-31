@@ -288,9 +288,8 @@ static size_t crypto_hashblocks_sha256(uint8_t *statebytes,
     return inlen;
 }
 
-static size_t crypto_hashblocks_sha512(uint8_t *statebytes,
-                                       const uint8_t *in, size_t inlen) {
-    uint64_t state[8];
+static size_t crypto_hashblocks_sha512(uint8_t *statebytes, const uint8_t *in,
+                                       size_t inlen, uint64_t state[8]) {
     uint64_t a;
     uint64_t b;
     uint64_t c;
@@ -616,7 +615,8 @@ void sha224_inc_blocks(sha224ctx *state, const uint8_t *in, size_t inblocks) {
 void sha512_inc_blocks(sha512ctx *state, const uint8_t *in, size_t inblocks) {
     uint64_t bytes = load_bigendian_64(state->ctx + 64);
 
-    crypto_hashblocks_sha512(state->ctx, in, 128 * inblocks);
+    uint64_t working[8];
+    crypto_hashblocks_sha512(state->ctx, in, 128 * inblocks, working);
     bytes += 128 * inblocks;
 
     store_bigendian_64(state->ctx + 64, bytes);
@@ -683,11 +683,10 @@ void sha224_inc_finalize(uint8_t *out, sha224ctx *state, const uint8_t *in, size
     }
 }
 
-void sha512_inc_finalize(uint8_t *out, sha512ctx *state, const uint8_t *in, size_t inlen) {
-    uint8_t padded[256];
+static void sha512_finalize_workspace(uint8_t *out, sha512ctx *state, const uint8_t *in, size_t inlen, uint8_t padded[256], uint64_t working[8]) {
     uint64_t bytes = load_bigendian_64(state->ctx + 64) + inlen;
 
-    crypto_hashblocks_sha512(state->ctx, in, inlen);
+    crypto_hashblocks_sha512(state->ctx, in, inlen, working);
     in += inlen;
     inlen &= 127;
     in -= inlen;
@@ -710,7 +709,7 @@ void sha512_inc_finalize(uint8_t *out, sha512ctx *state, const uint8_t *in, size
         padded[125] = (uint8_t) (bytes >> 13);
         padded[126] = (uint8_t) (bytes >> 5);
         padded[127] = (uint8_t) (bytes << 3);
-        crypto_hashblocks_sha512(state->ctx, padded, 128);
+        crypto_hashblocks_sha512(state->ctx, padded, 128, working);
     } else {
         for (size_t i = inlen + 1; i < 247; ++i) {
             padded[i] = 0;
@@ -724,14 +723,29 @@ void sha512_inc_finalize(uint8_t *out, sha512ctx *state, const uint8_t *in, size
         padded[253] = (uint8_t) (bytes >> 13);
         padded[254] = (uint8_t) (bytes >> 5);
         padded[255] = (uint8_t) (bytes << 3);
-        crypto_hashblocks_sha512(state->ctx, padded, 256);
+        crypto_hashblocks_sha512(state->ctx, padded, 256, working);
     }
 
     for (size_t i = 0; i < 64; ++i) {
         out[i] = state->ctx[i];
     }
+}
+
+void sha512_inc_finalize(uint8_t *out, sha512ctx *state, const uint8_t *in, size_t inlen) {
+    uint8_t padding[256];
+    uint64_t working[8];
+    sha512_finalize_workspace(out, state, in, inlen, padding, working);
     sha512_inc_ctx_release(state);
 }
+
+void sha512_workspace(uint8_t *out, const uint8_t *in, size_t inlen,
+                      uint8_t bytes[PQC_SHA512CTX_BYTES], uint8_t padding[256], uint64_t working[8]) {
+    sha512ctx state = { .ctx = bytes };
+    memcpy(bytes, iv_512, sizeof iv_512);
+    memset(bytes + sizeof iv_512, 0, PQC_SHA512CTX_BYTES - sizeof iv_512);
+    sha512_finalize_workspace(out, &state, in, inlen, padding, working);
+}
+
 
 void sha384_inc_finalize(uint8_t *out, sha384ctx *state, const uint8_t *in, size_t inlen) {
     uint8_t tmp[64];

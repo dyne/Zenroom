@@ -952,47 +952,48 @@ curve25519_expand(bignum25519 out, const unsigned char in[32]) {
  */
 static void
 curve25519_contract(unsigned char out[32], const bignum25519 in) {
-	bignum25519 ALIGN(16) f;
-	curve25519_copy(f, in);
+	DONNA_SCRATCH_FRAME;
+	DONNA_SCRATCH_TEMP(bignum25519, f);
+	curve25519_copy((*f), in);
 
 	#define carry_pass() \
-		f[1] += f[0] >> 26; f[0] &= 0x3ffffff; \
-		f[2] += f[1] >> 25; f[1] &= 0x1ffffff; \
-		f[3] += f[2] >> 26; f[2] &= 0x3ffffff; \
-		f[4] += f[3] >> 25; f[3] &= 0x1ffffff; \
-		f[5] += f[4] >> 26; f[4] &= 0x3ffffff; \
-		f[6] += f[5] >> 25; f[5] &= 0x1ffffff; \
-		f[7] += f[6] >> 26; f[6] &= 0x3ffffff; \
-		f[8] += f[7] >> 25; f[7] &= 0x1ffffff; \
-		f[9] += f[8] >> 26; f[8] &= 0x3ffffff;
+		(*f)[1] += (*f)[0] >> 26; (*f)[0] &= 0x3ffffff; \
+		(*f)[2] += (*f)[1] >> 25; (*f)[1] &= 0x1ffffff; \
+		(*f)[3] += (*f)[2] >> 26; (*f)[2] &= 0x3ffffff; \
+		(*f)[4] += (*f)[3] >> 25; (*f)[3] &= 0x1ffffff; \
+		(*f)[5] += (*f)[4] >> 26; (*f)[4] &= 0x3ffffff; \
+		(*f)[6] += (*f)[5] >> 25; (*f)[5] &= 0x1ffffff; \
+		(*f)[7] += (*f)[6] >> 26; (*f)[6] &= 0x3ffffff; \
+		(*f)[8] += (*f)[7] >> 25; (*f)[7] &= 0x1ffffff; \
+		(*f)[9] += (*f)[8] >> 26; (*f)[8] &= 0x3ffffff;
 
 	#define carry_pass_full() \
 		carry_pass() \
-		f[0] += 19 * (f[9] >> 25); f[9] &= 0x1ffffff;
+		(*f)[0] += 19 * ((*f)[9] >> 25); (*f)[9] &= 0x1ffffff;
 
 	#define carry_pass_final() \
 		carry_pass() \
-		f[9] &= 0x1ffffff;
+		(*f)[9] &= 0x1ffffff;
 
 	carry_pass_full()
 	carry_pass_full()
 
 	/* now t is between 0 and 2^255-1, properly carried. */
 	/* case 1: between 0 and 2^255-20. case 2: between 2^255-19 and 2^255-1. */
-	f[0] += 19;
+	(*f)[0] += 19;
 	carry_pass_full()
 
 	/* now between 19 and 2^255-1 in both cases, and offset by 19. */
-	f[0] += (1 << 26) - 19;
-	f[1] += (1 << 25) - 1;
-	f[2] += (1 << 26) - 1;
-	f[3] += (1 << 25) - 1;
-	f[4] += (1 << 26) - 1;
-	f[5] += (1 << 25) - 1;
-	f[6] += (1 << 26) - 1;
-	f[7] += (1 << 25) - 1;
-	f[8] += (1 << 26) - 1;
-	f[9] += (1 << 25) - 1;
+	(*f)[0] += (1 << 26) - 19;
+	(*f)[1] += (1 << 25) - 1;
+	(*f)[2] += (1 << 26) - 1;
+	(*f)[3] += (1 << 25) - 1;
+	(*f)[4] += (1 << 26) - 1;
+	(*f)[5] += (1 << 25) - 1;
+	(*f)[6] += (1 << 26) - 1;
+	(*f)[7] += (1 << 25) - 1;
+	(*f)[8] += (1 << 26) - 1;
+	(*f)[9] += (1 << 25) - 1;
 
 	/* now between 2^255 and 2^256-20, and offset by 2^255. */
 	carry_pass_final()
@@ -1001,20 +1002,20 @@ curve25519_contract(unsigned char out[32], const bignum25519 in) {
 	#undef carry_full
 	#undef carry_final
 
-	f[1] <<= 2;
-	f[2] <<= 3;
-	f[3] <<= 5;
-	f[4] <<= 6;
-	f[6] <<= 1;
-	f[7] <<= 3;
-	f[8] <<= 4;
-	f[9] <<= 6;
+	(*f)[1] <<= 2;
+	(*f)[2] <<= 3;
+	(*f)[3] <<= 5;
+	(*f)[4] <<= 6;
+	(*f)[6] <<= 1;
+	(*f)[7] <<= 3;
+	(*f)[8] <<= 4;
+	(*f)[9] <<= 6;
 
 	#define F(i, s) \
-		out[s+0] |= (unsigned char )(f[i] & 0xff); \
-		out[s+1] = (unsigned char )((f[i] >> 8) & 0xff); \
-		out[s+2] = (unsigned char )((f[i] >> 16) & 0xff); \
-		out[s+3] = (unsigned char )((f[i] >> 24) & 0xff);
+		out[s+0] |= (unsigned char )((*f)[i] & 0xff); \
+		out[s+1] = (unsigned char )(((*f)[i] >> 8) & 0xff); \
+		out[s+2] = (unsigned char )(((*f)[i] >> 16) & 0xff); \
+		out[s+3] = (unsigned char )(((*f)[i] >> 24) & 0xff);
 
 	out[0] = 0;
 	out[16] = 0;

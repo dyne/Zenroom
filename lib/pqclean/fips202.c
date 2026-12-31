@@ -597,6 +597,22 @@ void shake256_inc_ctx_reset(shake256incctx *state) {
     keccak_inc_init(state->ctx);
 }
 
+void shake256_workspace(uint8_t *output, size_t outlen, const uint8_t *input, size_t inlen,
+                        uint64_t workspace[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]) {
+    shake256incctx state = { .ctx = workspace };
+    shake256_inc_ctx_reset(&state);
+    shake256_inc_absorb(&state, input, inlen);
+    shake256_inc_finalize(&state);
+    shake256_inc_squeeze(output, outlen, &state);
+}
+
+void sha3_512_workspace(uint8_t *output, const uint8_t *input, size_t inlen,
+                        uint64_t workspace[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]) {
+    keccak_inc_init(workspace);
+    keccak_inc_absorb(workspace, SHA3_512_RATE, input, inlen);
+    keccak_inc_finalize(workspace, SHA3_512_RATE, 0x06);
+    keccak_inc_squeeze(output, 64, workspace, SHA3_512_RATE);
+}
 
 /*************************************************
  * Name:        shake128_absorb

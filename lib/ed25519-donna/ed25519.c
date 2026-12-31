@@ -23,13 +23,6 @@
 	Generates a (extsk[0..31]) and aExt (extsk[32..63])
 */
 
-DONNA_INLINE static void
-ed25519_extsk(hash_512bits extsk, const ed25519_secret_key sk) {
-	ed25519_hash(extsk, sk, 32);
-	extsk[0] &= 248;
-	extsk[31] &= 127;
-	extsk[31] |= 64;
-}
 
 static void
 ed25519_hram(hash_512bits hram, const ed25519_signature RS, const ed25519_public_key pk, const unsigned char *m, size_t mlen) {
@@ -41,53 +34,89 @@ ed25519_hram(hash_512bits hram, const ed25519_signature RS, const ed25519_public
 	ed25519_hash_final(&ctx, hram);
 }
 
-void
-ED25519_FN(ed25519_publickey) (const ed25519_secret_key sk, ed25519_public_key pk) {
-	bignum256modm a;
-	ge25519 ALIGN(16) A;
-	hash_512bits extsk;
-
-	/* A = aB */
-	ed25519_extsk(extsk, sk);
-	expand256_modm(a, extsk, 32);
-	ge25519_scalarmult_base_niels(&A, ge25519_niels_base_multiples, a);
-	ge25519_pack(pk, &A);
-}
-
-
-void
-ED25519_FN(ed25519_sign) (const unsigned char *m, size_t mlen, const ed25519_secret_key sk, const ed25519_public_key pk, ed25519_signature RS) {
+/* Zenroom can supply protected storage for the expanded key, nonce hash
+ * and scalars. Keep the original API using the same operations. */
+struct ed25519_private_workspace {
 	ed25519_hash_context ctx;
 	bignum256modm r, S, a;
-	ge25519 ALIGN(16) R;
+	ge25519 ALIGN(16) point;
 	hash_512bits extsk, hashr, hram;
+	struct ed25519_scalar_work scalar;
+	signed char digits[64];
+	ge25519_niels ALIGN(16) selected;
+};
 
-	ed25519_extsk(extsk, sk);
+size_t
+ED25519_FN(ed25519_workspace_bytes)(void) {
+	return sizeof(struct ed25519_private_workspace) + 15;
+}
+
+static struct ed25519_private_workspace *
+ed25519_workspace(void *workspace) {
+	return (struct ed25519_private_workspace *)(((uintptr_t)workspace + 15u) & ~(uintptr_t)15u);
+}
+
+static void
+ed25519_extsk(struct ed25519_private_workspace *work, const ed25519_secret_key sk) {
+	ed25519_hash_init(&work->ctx);
+	ed25519_hash_update(&work->ctx, sk, 32);
+	ed25519_hash_final(&work->ctx, work->extsk);
+	work->extsk[0] &= 248;
+	work->extsk[31] &= 127;
+	work->extsk[31] |= 64;
+}
+
+void
+ED25519_FN(ed25519_publickey_workspace)(const ed25519_secret_key sk, ed25519_public_key pk,
+				      void *workspace) {
+	struct ed25519_private_workspace *work = ed25519_workspace(workspace);
+
+	ed25519_extsk(work, sk);
+	expand256_modm_using(work->a, work->extsk, 32, &work->scalar);
+	ge25519_scalarmult_base_niels_using(&work->point, ge25519_niels_base_multiples, work->a,
+					     work->digits, &work->selected);
+	ge25519_pack(pk, &work->point);
+}
+
+void
+ED25519_FN(ed25519_publickey)(const ed25519_secret_key sk, ed25519_public_key pk) {
+	struct ed25519_private_workspace ALIGN(16) work;
+	ED25519_FN(ed25519_publickey_workspace)(sk, pk, &work);
+}
+
+void
+ED25519_FN(ed25519_sign_workspace)(const unsigned char *m, size_t mlen, const ed25519_secret_key sk,
+				 const ed25519_public_key pk, ed25519_signature RS, void *workspace) {
+	struct ed25519_private_workspace *work = ed25519_workspace(workspace);
+
+	ed25519_extsk(work, sk);
 
 	/* r = H(aExt[32..64], m) */
-	ed25519_hash_init(&ctx);
-	ed25519_hash_update(&ctx, extsk + 32, 32);
-	ed25519_hash_update(&ctx, m, mlen);
-	ed25519_hash_final(&ctx, hashr);
-	expand256_modm(r, hashr, 64);
+	ed25519_hash_init(&work->ctx);
+	ed25519_hash_update(&work->ctx, work->extsk + 32, 32);
+	ed25519_hash_update(&work->ctx, m, mlen);
+	ed25519_hash_final(&work->ctx, work->hashr);
+	expand256_modm_using(work->r, work->hashr, 64, &work->scalar);
 
 	/* R = rB */
-	ge25519_scalarmult_base_niels(&R, ge25519_niels_base_multiples, r);
-	ge25519_pack(RS, &R);
+	ge25519_scalarmult_base_niels_using(&work->point, ge25519_niels_base_multiples, work->r,
+					     work->digits, &work->selected);
+	ge25519_pack(RS, &work->point);
 
-	/* S = H(R,A,m).. */
-	ed25519_hram(hram, RS, pk, m, mlen);
-	expand256_modm(S, hram, 64);
+	/* S = (r + H(R,A,m)a) mod L */
+	ed25519_hram(work->hram, RS, pk, m, mlen);
+	expand256_modm_using(work->S, work->hram, 64, &work->scalar);
+	expand256_modm_using(work->a, work->extsk, 32, &work->scalar);
+	mul256_modm_using(work->S, work->S, work->a, &work->scalar);
+	add256_modm(work->S, work->S, work->r);
+	contract256_modm(RS + 32, work->S);
+}
 
-	/* S = H(R,A,m)a */
-	expand256_modm(a, extsk, 32);
-	mul256_modm(S, S, a);
-
-	/* S = (r + H(R,A,m)a) */
-	add256_modm(S, S, r);
-
-	/* S = (r + H(R,A,m)a) mod L */	
-	contract256_modm(RS + 32, S);
+void
+ED25519_FN(ed25519_sign)(const unsigned char *m, size_t mlen, const ed25519_secret_key sk,
+			const ed25519_public_key pk, ed25519_signature RS) {
+	struct ed25519_private_workspace ALIGN(16) work;
+	ED25519_FN(ed25519_sign_workspace)(m, mlen, sk, pk, RS, &work);
 }
 
 int

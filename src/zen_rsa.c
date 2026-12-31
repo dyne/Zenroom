@@ -22,6 +22,7 @@
 #include <zen_error.h>
 #include <lua_functions.h>
 #include <zen_octet.h>
+#include <zen_keyring_guard.h>
 #include <zen_error.h>
 #include <amcl.h>
 #include <rsa_4096.h>
@@ -139,7 +140,63 @@ end:
 	END(1);
 }
 
+struct rsa_public_work {
+	BIG_512_29 p[HFLEN_4096], q[HFLEN_4096], dp[HFLEN_4096];
+	BIG_512_29 exponent[HFLEN_4096], modulus[FFLEN_4096];
+	FF_4096_key_workspace field;
+	unsigned char encoded_exponent[RSA_4096_PRIVATE_KEY_BIG_BYTES];
+};
+
+static bool rsa_guarded_public_key(void *context, const unsigned char *key, size_t length,
+				  const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	octet *output = context;
+	(void)second;
+	if(length != RSA_4096_PRIVATE_KEY_BYTES || second_len ||
+	   !(key[0] & 0x80) || !(key[RSA_4096_PRIVATE_KEY_BIG_BYTES] & 0x80)) return false;
+	const size_t alignment = _Alignof(struct rsa_public_work);
+	struct rsa_public_work *work = (struct rsa_public_work *)
+		(((uintptr_t)scratch + alignment - 1) & ~(uintptr_t)(alignment - 1));
+	octet factor = { .len = RSA_4096_PRIVATE_KEY_BIG_BYTES, .max = RSA_4096_PRIVATE_KEY_BIG_BYTES,
+			 .val = (char *)key };
+	FF_4096_fromOctet(work->p, &factor, HFLEN_4096);
+	factor.val += factor.len;
+	FF_4096_fromOctet(work->q, &factor, HFLEN_4096);
+	factor.val += factor.len;
+	FF_4096_fromOctet(work->dp, &factor, HFLEN_4096);
+	if(FF_4096_iszilch(work->p, HFLEN_4096) || FF_4096_iszilch(work->q, HFLEN_4096) ||
+	   !FF_4096_parity(work->p) || !FF_4096_parity(work->q)) return false;
+
+	FF_4096_key_mul(work->modulus, work->p, work->q, HFLEN_4096, &work->field);
+	FF_4096_dec(work->p, 1, HFLEN_4096);
+	FF_4096_shr(work->p, HFLEN_4096);
+	if(!FF_4096_key_invmodp_checked(work->exponent, work->dp, work->p, HFLEN_4096, &work->field))
+		return false;
+	if(!FF_4096_parity(work->exponent))
+		FF_4096_add(work->exponent, work->exponent, work->p, HFLEN_4096);
+	FF_4096_norm(work->exponent, HFLEN_4096);
+	octet exponent = { .max = sizeof(work->encoded_exponent), .val = (char *)work->encoded_exponent };
+	FF_4096_toOctet_consume(&exponent, work->exponent, HFLEN_4096);
+	FF_4096_toOctet_consume(output, work->modulus, FFLEN_4096);
+	memcpy(output->val + output->len, exponent.val + exponent.len - 4, 4);
+	output->len += 4;
+	return true;
+}
+
+static int rsa_use_guarded_public_key(lua_State *L) {
+	static const struct zen_keyring_operation operation = {
+		1U << ZEN_KEYRING_RSA, ZEN_KEYRING_VALUE,
+		sizeof(struct rsa_public_work) + _Alignof(struct rsa_public_work) - 1,
+		rsa_guarded_public_key
+	};
+	octet *output = o_new(L, RSA_4096_PUBLIC_KEY_BYTES);
+	if(!output) return luaL_error(L, "Could not create public key");
+	if(zen_keyring_ref_run_public(L, 1, &operation, output) != ZEN_KEYRING_OK)
+		return luaL_error(L, "Guarded RSA public key operation failed");
+	return 1;
+}
+
 static int rsa_pubgen(lua_State *L){
+	if(zen_keyring_is_ref(L, 1)) return rsa_use_guarded_public_key(L);
 	BEGIN();
 	char *failed_msg = NULL;
 	BIG_512_29 p[HFLEN_4096], e[HFLEN_4096], n[FFLEN_4096];
@@ -226,7 +283,72 @@ end:
 	END(1);
 }
 
+struct rsa_private_work {
+	rsa_private_key_4096 key;
+	RSA_4096_private_workspace backend;
+	AMCL_(oaep_decode_workspace) oaep;
+	char encoded[RFS_4096];
+};
+
+struct rsa_private_operation {
+	const octet *input;
+	octet *output;
+	bool sign;
+};
+
+static bool rsa_guarded_private_operation(void *context, const unsigned char *key, size_t length,
+					  const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct rsa_private_operation *args = context;
+	(void)second;
+	if(length != RSA_4096_PRIVATE_KEY_BYTES || second_len ||
+	   !(key[0] & 0x80) || !(key[RSA_4096_PRIVATE_KEY_BIG_BYTES] & 0x80)) return false;
+	const size_t alignment = _Alignof(struct rsa_private_work);
+	struct rsa_private_work *work = (struct rsa_private_work *)
+		(((uintptr_t)scratch + alignment - 1) & ~(uintptr_t)(alignment - 1));
+	BIG_512_29 *components[] = { work->key.p, work->key.q, work->key.dp, work->key.dq, work->key.c };
+	octet component = { .len = RSA_4096_PRIVATE_KEY_BIG_BYTES, .max = RSA_4096_PRIVATE_KEY_BIG_BYTES,
+			    .val = (char *)key };
+	for(size_t i = 0; i < sizeof(components) / sizeof(*components); i++) {
+		FF_4096_fromOctet(components[i], &component, HFLEN_4096);
+		component.val += component.len;
+	}
+	if(!FF_4096_parity(work->key.p) || !FF_4096_parity(work->key.q)) return false;
+	octet encoded = { .max = sizeof(work->encoded), .val = work->encoded };
+	if(args->sign) {
+		octet message = *args->input;
+		if(PKCS15(HASH_TYPE_RSA_4096, &message, &encoded) != 0) return false;
+		RSA_4096_DECRYPT_WORKSPACE(&work->key, &encoded, args->output, &work->backend);
+		return true;
+	}
+	if(args->input->len != RFS_4096) return false;
+	octet ciphertext = *args->input;
+	RSA_4096_DECRYPT_WORKSPACE(&work->key, &ciphertext, &encoded, &work->backend);
+	if(AMCL_(OAEP_DECODE_WORKSPACE)(HASH_TYPE_RSA_4096, NULL, &encoded, &work->oaep) != 0) return false;
+	OCT_copy(args->output, &encoded);
+	return true;
+}
+
+static int rsa_use_guarded_private_key(lua_State *L, bool sign) {
+	static const struct zen_keyring_operation operation = {
+		1U << ZEN_KEYRING_RSA, ZEN_KEYRING_VALUE,
+		sizeof(struct rsa_private_work) + _Alignof(struct rsa_private_work) - 1,
+		rsa_guarded_private_operation
+	};
+	octet *input = o_arg(L, 2);
+	if(!input) return luaL_error(L, "Could not read RSA operation input");
+	octet *output = o_new(L, RFS_4096);
+	enum zen_keyring_result result = ZEN_KEYRING_UNAVAILABLE;
+	if(output) {
+		struct rsa_private_operation args = { input, output, sign };
+		result = zen_keyring_ref_run(L, 1, &operation, &args);
+	}
+	o_free(L, input);
+	if(result != ZEN_KEYRING_OK) return luaL_error(L, "Guarded RSA operation failed (%d)", result);
+	return 1;
+}
+
 static int rsa_decrypt(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return rsa_use_guarded_private_key(L, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	octet *octet_sk = NULL, *c = NULL;
@@ -249,6 +371,7 @@ end:
 	END(1);
 }
 static int rsa_sign(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return rsa_use_guarded_private_key(L, true);
 	BEGIN();
 	char *failed_msg = NULL;
 	octet *octet_sk = NULL, *msg = NULL, *p = NULL;

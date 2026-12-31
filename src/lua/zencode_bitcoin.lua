@@ -144,27 +144,13 @@ ZEN:add_schema(
 
 -- generate a keypair in "bitcoin" format (only x coord, 03 prepended)
 local function _keygen(name)
-	initkeyring(name)
-	local kp = ECDH.keygen()
-	ACK.keyring[name] = kp.private
+	createkey(name)
 end
 When("create bitcoin key", function() _keygen('bitcoin') end)
 When("create testnet key", function() _keygen('testnet') end)
 
 local function _import_wif(sec, name)
-		local sk = have(sec)
-		local res
-		if #sk == 32+6 then -- wif
-		   BTC.wif_to_sk(sk) -- checks
-		   res = sk
-		elseif #sk == 32 then
-		   res = sk
-		   -- TODO: import from hdwallet xpriv format
-		else
-		   error("Invalid "..name.." key size for "..sec..": "..#sk)
-		end
-		initkeyring(name)
-		ACK.keyring[name] = res
+	createkey(name, sec)
 end
 When("create bitcoin key with secret key ''", function(sec)
 	_import_wif(sec, 'bitcoin') end)

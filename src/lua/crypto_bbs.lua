@@ -216,7 +216,7 @@ function bbs.keygen(ciphersuite, key_material, key_info, key_dst)
 end
 
 function bbs.sk2pk(sk)
-    return (ECP2.generator() * sk):to_zcash()
+    return (ECP2.guarded_public(sk, false, true) or ECP2.generator() * sk):to_zcash()
 end
 
 -----------------------------------------------
@@ -499,16 +499,18 @@ local function core_sign(ciphersuite, sk, pk, header, messages, generators)
 
     --Procedure
     local domain = calculate_domain(ciphersuite, pk , Q_1, H_array, header)
-    local serialize_array = {sk, table.unpack(messages)}
-    table.insert(serialize_array, domain)
-    local e = hash_to_scalar(ciphersuite, serialization(serialize_array))
-
     local BB = ciphersuite.P1 + Q_1* domain
     if (LEN > 0) then
         for i = 1,LEN do
             BB = BB + (H_array[i]* messages[i])
         end
     end
+    local suffix = {table.unpack(messages)}
+    table.insert(suffix, domain)
+    local guarded = ZEN.keyring_bbs_signature(sk, BB, serialization(suffix), ciphersuite == CIPHERSUITE_SHAKE)
+    if guarded then return guarded end
+
+    local e = hash_to_scalar(ciphersuite, serialization({sk, table.unpack(suffix)}))
     if (BIG.mod(sk + e, PRIME_R) == BIG.new(0))  then
         error("Invalid value for e",3)   
     end

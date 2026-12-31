@@ -8,6 +8,7 @@
 #include <mayo.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdalign.h>
 
 #if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
 #ifndef TARGET_BIG_ENDIAN
@@ -110,6 +111,17 @@ void m_upper(const mayo_params_t* p, const uint64_t *in, uint64_t *out, int size
 
 // Sample solution in Sign
 #define sample_solution MAYO_NAMESPACE(sample_solution)
+struct mayo_sample_workspace {
+	alignas(32) uint64_t pivot[(K_MAX * O_MAX + 16) / 16];
+	alignas(32) uint64_t scaled[(K_MAX * O_MAX + 16) / 16];
+	alignas(32) uint64_t packed[((K_MAX * O_MAX + 16) / 16) * M_MAX];
+	unsigned char Ar[M_MAX], unpacked[K_MAX * O_MAX + 16];
+};
+
+int sample_solution_workspace(const mayo_params_t *p, unsigned char *A, const unsigned char *y,
+	const unsigned char *r, unsigned char *x, int k, int o, int m, int A_cols,
+	struct mayo_sample_workspace *work);
+
 int sample_solution(const mayo_params_t *p, unsigned char *A, const unsigned char *y, const unsigned char *r, unsigned char *x, int k, int o, int m, int A_cols);
 
 #if defined(__GNUC__) || defined(__clang__)

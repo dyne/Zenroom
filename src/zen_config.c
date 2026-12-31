@@ -206,6 +206,17 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 			if(strcasecmp(lex.string,"logfmt") ==0) { curconf = LOGFMT;  break; } // str
 			if(strcasecmp(lex.string,"maxiter")==0) { curconf = MAXITER; break; } // str
 			if(strcasecmp(lex.string,"maxmem")==0)  { curconf = MAXMEM;  break; } // str
+			if(strcasecmp(lex.string,"keyringexport")==0) {
+				if(!stb_c_lexer_get_token(&lex) || lex.token != '=' ||
+				   !stb_c_lexer_get_token(&lex) || lex.token != CLEX_id ||
+				   strcasecmp(lex.string, "off") != 0) {
+					_err("Invalid guarded export policy: expected keyringexport=off\n");
+					return 0;
+				}
+				ZZ->keyring_export_disabled = 1;
+				curconf = NIL;
+				break;
+			}
 			int *pool_field = NULL;
 			if(strcasecmp(lex.string,"memblocknum")==0) pool_field = &pool_count;
 			if(strcasecmp(lex.string,"memblocksize")==0) pool_field = &pool_size;

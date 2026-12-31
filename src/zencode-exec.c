@@ -187,13 +187,17 @@ int main(int argc, char **argv) {
   const char *runtime_context = context;
   const char *sideload_lua = NULL;
   resolve_context_mode(context, &runtime_context, &sideload_lua);
-  // call zenroom init with all arguments
-  Z = zen_init_extra(conf,keys,data,extra,runtime_context);
-  free(keys);
-  free(data);
-  free(extra);
+#if defined(LUA_EXEC)
+  Z = zen_init_extra(conf, keys, data, extra, runtime_context);
+#else
+  Z = zen_init_extra(conf, NULL, NULL, NULL, runtime_context);
+#endif
 
   if(!Z) {
+	free(keys);
+	free(data);
+	free(extra);
+	free(script);
 	free(context);
 	fprintf(stderr, "\"[!] Initialisation failed\",\n");
 	fprintf(stderr,"\"ZENROOM JSON LOG END\" ]\n");
@@ -204,20 +208,11 @@ int main(int argc, char **argv) {
 #if defined(LUA_EXEC)
   zen_exec_lua(Z, script);
 #else
-  if(sideload_lua) {
-	zen_exec_lua(Z, sideload_lua);
-	if(Z->exitcode != 0) {
-	  free(script);
-	  free(context);
-	  int exitcode = Z->exitcode;
-	  zen_teardown(Z);
-	  return exitcode;
-	}
-  }
-  // heap and trace dumps in base64 encoded json (J64)
-  zen_exec_lua(Z, "CONF.debug.format='compact'");
-  zen_exec_zencode(Z, script);
+  zen_exec_zencode_inputs(Z, script, keys, data, extra, sideload_lua);
 #endif
+  free(keys);
+  free(data);
+  free(extra);
   free(script);
   free(context);
   int exitcode = Z->exitcode;

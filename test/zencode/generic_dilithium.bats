@@ -37,18 +37,8 @@ EOF
     save_output bob_pubkey.json
 }
 
-@test "check that secret key doesn't changes on pubkey generation" {
-    cat << EOF | zexe keygen_immutable.zen
-Scenario qp
-Given I am known as 'Carl'
-When I create the dilithium key
-and I copy the 'dilithium' from 'keyring' to 'dilithium before'
-and I create the dilithium public key
-and I copy the 'dilithium' from 'keyring' to 'dilithium after'
-and I verify 'dilithium before' is equal to 'dilithium after'
-Then print 'dilithium before' as 'hex'
-and print 'dilithium after' as 'hex'
-EOF
+@test "public key generation preserves the guarded slot" {
+    assert_guarded_key_immutable qp "dilithium" keygen_immutable.zen
 }
 
 @test "Alice signs a message" {

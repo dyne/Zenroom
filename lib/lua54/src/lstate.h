@@ -223,6 +223,7 @@ struct CallInfo {
 #define CIST_LEQ	(1<<13)  /* using __lt for __le */
 #endif
 
+#define CIST_ZENHEAPGET (1<<14)  /* checking a guarded lookup after a yield */
 
 /*
 ** Field CIST_RECST stores the "recover status", used to keep the error
@@ -260,6 +261,9 @@ typedef struct global_State {
   lu_mem lastatomic;  /* see function 'genstep' in file 'lgc.c' */
   stringtable strt;  /* hash table for strings */
   TValue l_registry;
+  Table *zenheapglobals;  /* registry globals during a guarded run */
+  unsigned int zenheapgen;  /* generation never reused by this VM */
+  unsigned int zenvisitgen;  /* validation pass, distinct from a trusted mark */
   TValue nilvalue;  /* a nil value */
   unsigned int seed;  /* randomized seed for hashes */
   lu_byte currentwhite;

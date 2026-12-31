@@ -362,6 +362,9 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   g->strt.size = g->strt.nuse = 0;
   g->strt.hash = NULL;
   setnilvalue(&g->l_registry);
+  g->zenheapglobals = NULL;
+  g->zenheapgen = 0;
+  g->zenvisitgen = 0;
   g->panic = NULL;
   g->gcstate = GCSpause;
   g->gckind = KGC_INC;
