@@ -54,9 +54,9 @@ check_vector() {
 
 write_zencode_exec_input() {
     printf '%s\n' "$1"
-    base64 -w0 "$2"
+    jq -jRs '@base64' "$2"
     printf '\n\n'
-    base64 -w0 "$3"
+    jq -jRs '@base64' "$3"
     printf '\n\n\n'
 }
 
