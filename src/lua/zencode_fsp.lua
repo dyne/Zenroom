@@ -60,27 +60,13 @@ ZEN:add_schema(
     }
 )
 
-local function _keygen()
-    -- method for obtaining a valid EC secret key at random
-    local sk, d
-    repeat
-        sk = OCTET.random(32)
-        d = BIG.new(sk)
-        if  ECP.order() <= d then d = BIG.new(0) end --guaranties that the generated keypair is valid
-    until (d ~= BIG.new(0))
-    return sk
-end
-
 -- generate the private key
 When("create fsp key",function()
-         initkeyring'fsp'
-         ACK.keyring.fsp = _keygen()
+         createkey'fsp'
 end)
 
 local function _fsp_key_from_secret(sec)
-    local k = have(sec)
-    initkeyring'fsp'
-    ACK.keyring.fsp = k
+    createkey('fsp', sec)
 end
 
 When("create fsp key with secret key ''",
@@ -101,84 +87,67 @@ When("create fsp key with secret ''",
 -- create AES GCM cleartext of ''
 -- ACK.AES GCM_cleartext
 
--- use keyring.fsp as SS
+-- Guarded message and response operations retain the recovered session in
+-- its owning keyring arena. The compatibility Lua module still accepts
+-- ordinary keys and returns an ordinary session for those callers.
+local function fsp_tag()
+    return FSP:probhash()
+end
 
--- create fsp ciphertext of ''
--- ACK.fsp_ciphertext
 When("create fsp ciphertext of ''",function(msg)
-         local SS = havekey'fsp'
-         local message = have(msg)
-         -- RSK session key is not imported because should be generated
-         -- every new session.
-		 local RSK = mayhave'fsp session'
-			or OCTET.random(FSP.RSK_length)
-         local nonce = mayhave'fsp nonce'
-			or FSP:makenonce()
-         ACK.fsp_ciphertext =
-			FSP:encode_message(SS, nonce, message)
-         new_codec'fsp ciphertext'
+    local SS = havekey'fsp'
+    local message = have(msg)
+    local session = ZEN.keyring_fsp_session(WHO and uscore(WHO))
+    local nonce = mayhave'fsp nonce' or FSP:makenonce()
+    local payload, transfer = AES.fsp(SS, 'encode message', nonce, fsp_tag(), message,
+                                      nil, nil, nil, not session)
+    ACK.fsp_ciphertext = { n = nonce, k = transfer, p = payload }
+    new_codec'fsp ciphertext'
 end)
 
--- use keyring.fsp as SS
 When("create fsp cleartext of ''",function(ctxt)
-         local SS = havekey'fsp'
-         local ciphertext = have(ctxt)
-		 local nonce = mayhave'fsp nonce' or ciphertext.n
-         local RSK
-         ACK.fsp_cleartext, RSK =
-             FSP:decode_message(SS, ciphertext, nonce)
-         new_codec'fsp cleartext'
-         new_cache('fsp session', RSK)
-         new_cache('fsp nonce', nonce)
+    local SS = havekey'fsp'
+    local ciphertext = have(ctxt)
+    local nonce = mayhave'fsp nonce' or ciphertext.n
+    ACK.fsp_cleartext = AES.fsp(SS, 'decode message', nonce, fsp_tag(), ciphertext.p, ciphertext.k)
+    new_codec'fsp cleartext'
+    new_cache('fsp nonce', nonce)
 end)
 
 When("create fsp response with ''",function(msg)
-         local SS = havekey'fsp'
-         local response = have(msg)
-         local RSK =
-             mayhave'fsp session' or CACHE.fsp_session or
-             error("FSP session not found")
-         local nonce =
-             mayhave'fsp nonce' or CACHE.fsp_nonce or
-             error("FSP nonce not found")
-         ACK.fsp_response =
-             FSP:encode_response(SS, nonce, RSK, response)
-         new_codec'fsp response'
+    local SS = havekey'fsp'
+    local response = have(msg)
+    local session = ZEN.keyring_fsp_session(WHO and uscore(WHO))
+    local nonce = mayhave'fsp nonce' or CACHE.fsp_nonce or error("FSP nonce not found")
+    ACK.fsp_response = AES.fsp(SS, 'encode response', nonce, fsp_tag(), response, nil, nil, session)
+    new_codec'fsp response'
 end)
 
 When("create fsp response of '' with ''",function(ctxt, msg)
-         local SS = havekey'fsp'
-         local ciphertext = have(ctxt)
-         local response = have(msg)
-         local _, RSK = FSP:decode_message(SS, ciphertext)
-         local nonce = ciphertext.n or
-             mayhave'fsp nonce' or CACHE.fsp_nonce or FSP:makenonce()
-         ACK.fsp_response =
-             FSP:encode_response(SS, nonce, RSK, response)
-         new_codec'fsp response'
+    local SS = havekey'fsp'
+    local ciphertext = have(ctxt)
+    local response = have(msg)
+    local nonce = ciphertext.n or mayhave'fsp nonce' or CACHE.fsp_nonce or FSP:makenonce()
+    ACK.fsp_response = AES.fsp(SS, 'encode response', nonce, fsp_tag(), response,
+                               ciphertext.k, ciphertext.p)
+    new_codec'fsp response'
 end)
 
 When("create fsp cleartext of response ''",function(ctxt)
-         local SS = havekey'fsp'
-         local ciphertext = have(ctxt)
-         local RSK =
-             mayhave'fsp session' or CACHE.fsp_session or
-             error("FSP session not found")
-         local nonce =
-             mayhave'fsp nonce' or CACHE.fsp_nonce or FSP:makenonce()
-         ACK.fsp_cleartext =
-             FSP:decode_response(SS, nonce, RSK, ciphertext)
-         new_codec'fsp cleartext'
+    local SS = havekey'fsp'
+    local ciphertext = have(ctxt)
+    local session = ZEN.keyring_fsp_session(WHO and uscore(WHO))
+    local nonce = mayhave'fsp nonce' or CACHE.fsp_nonce or error("FSP nonce not found")
+    ACK.fsp_cleartext = AES.fsp(SS, 'decode response', nonce, fsp_tag(), ciphertext, nil, nil, session)
+    new_codec'fsp cleartext'
 end)
 
 When("create fsp cleartext of response '' to ''",function(cres, cmsg)
-         local SS = havekey'fsp'
-         local response = have(cres)
-         local message = have(cmsg)
-         local nonce = message.n or
-             mayhave'fsp nonce' or CACHE.fsp_nonce or FSP:makenonce()
-         local _, RSK = FSP:decode_message(SS, message)
-         ACK.fsp_cleartext =
-             FSP:decode_response(SS, nonce, RSK, response)
-         new_codec'fsp cleartext'
+    local SS = havekey'fsp'
+    local response = have(cres)
+    local message = have(cmsg)
+    local nonce = message.n or mayhave'fsp nonce' or CACHE.fsp_nonce or FSP:makenonce()
+    ACK.fsp_cleartext = AES.fsp(SS, 'decode response', nonce, fsp_tag(), response,
+                                message.k, message.p)
+    new_codec'fsp cleartext'
 end)

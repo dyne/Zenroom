@@ -37,18 +37,8 @@ EOF
     save_output bob_pubkey.json
 }
 
-@test "check that secret key doesn't changes on pubkey generation" {
-    cat << EOF | zexe keygen_immutable.zen
-Scenario ecdh
-Given I am known as 'Carl'
-When I create the ecdh key
-and I copy the 'ecdh' from 'keyring' to 'ecdh before'
-and I create the ecdh public key
-and I copy the 'ecdh' from 'keyring' to 'ecdh after'
-and I verify 'ecdh before' is equal to 'ecdh after'
-Then print 'ecdh before' as 'hex'
-and print 'ecdh after' as 'hex'
-EOF
+@test "public key generation preserves the guarded slot" {
+    assert_guarded_key_immutable ecdh "ecdh" keygen_immutable.zen
 }
 
 @test "Alice signs a message" {

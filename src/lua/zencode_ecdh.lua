@@ -70,8 +70,7 @@ ZEN:add_schema(
 )
 
 When("create ecdh key",function()
-		initkeyring'ecdh'
-		ACK.keyring.ecdh = ECDH.keygen().private
+		createkey'ecdh'
 end)
 When("create ecdh public key",function()
 		empty'ecdh public key'
@@ -82,10 +81,7 @@ When("create ecdh public key",function()
 )
 
 local function _ecdh_key_from_secret(sec)
-    local sk = have(sec)
-	initkeyring'ecdh'
-	ECDH.pubgen(sk)
-	ACK.keyring.ecdh = sk
+	createkey('ecdh', sec)
 end
 
 When("create ecdh key with secret key ''",
@@ -95,19 +91,29 @@ When("create ecdh key with secret ''",
     _ecdh_key_from_secret
 )
 
-local function encrypt_secret_message(key, text)
+local function encrypt_secret_message(key, text, peer)
 	local header = ACK.header or OCTET.from_string('DefaultHeader')
 	local iv = O.random(32)
-	local ciphertext, tag = gcm:encrypt(key, text, iv, header)
+	local ciphertext, tag
+	if peer then
+		ciphertext, tag = ECDH.seal(key, peer, text, iv, header)
+	else
+		ciphertext, tag = gcm:encrypt(key, text, iv, header)
+	end
 	ACK.secret_message = {header = header, iv = iv, text = ciphertext, checksum = tag}
 	new_codec('secret message')
 end
 
-local function decrypt_secret_message(key, message)
+local function decrypt_secret_message(key, message, peer)
 	empty'text'
 	empty'checksum'
 	zencode_assert(message.checksum, 'Missing checksum in secret message')
-	local plaintext = gcm:decrypt(key, message.text, message.iv, message.checksum, message.header)
+	local plaintext
+	if peer then
+		plaintext = ECDH.open(key, peer, message.text, message.iv, message.checksum, message.header)
+	else
+		plaintext = gcm:decrypt(key, message.text, message.iv, message.checksum, message.header)
+	end
 	ACK.text = plaintext
 	ACK.checksum = message.checksum
 	new_codec'text'
@@ -152,7 +158,7 @@ When("encrypt secret message of '' for ''",function(msg, _key)
 		local text = have(msg)
 		local pk = _pubkey_compat(_key)
 		empty'secret message'
-		encrypt_secret_message(ECDH.session(sk, pk), text)
+		encrypt_secret_message(sk, text, pk)
 end)
 
 When("decrypt text of '' from ''",function(secret, _key)
@@ -160,7 +166,7 @@ When("decrypt text of '' from ''",function(secret, _key)
 		local messages = have(secret)
 		local pk = _pubkey_compat(_key)
 		local message = messages[_key] or messages
-		decrypt_secret_message(ECDH.session(sk, pk), message)
+		decrypt_secret_message(sk, message, pk)
 end)
 
 -- sign a message and verify

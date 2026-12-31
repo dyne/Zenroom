@@ -160,6 +160,18 @@ void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1(poly *r, const uint8_t seed[KYBER
     PQCLEAN_KYBER512_CLEAN_poly_cbd_eta1(r, buf);
 }
 
+void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1_workspace(poly *r,
+        const uint8_t seed[KYBER_SYMBYTES], uint8_t nonce, uint8_t buf[KYBER_ETA1 * KYBER_N / 4],
+        uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]) {
+    shake256incctx state = { .ctx = sponge };
+    shake256_inc_ctx_reset(&state);
+    shake256_inc_absorb(&state, seed, KYBER_SYMBYTES);
+    shake256_inc_absorb(&state, &nonce, 1);
+    shake256_inc_finalize(&state);
+    shake256_inc_squeeze(buf, KYBER_ETA1 * KYBER_N / 4, &state);
+    PQCLEAN_KYBER512_CLEAN_poly_cbd_eta1(r, buf);
+}
+
 /*************************************************
 * Name:        PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2
 *
@@ -172,6 +184,18 @@ void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1(poly *r, const uint8_t seed[KYBER
 *                                     (of length KYBER_SYMBYTES bytes)
 *              - uint8_t nonce: one-byte input nonce
 **************************************************/
+void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2_workspace(poly *r,
+        const uint8_t seed[KYBER_SYMBYTES], uint8_t nonce, uint8_t buf[KYBER_ETA2 * KYBER_N / 4],
+        uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]) {
+    shake256incctx state = { .ctx = sponge };
+    shake256_inc_ctx_reset(&state);
+    shake256_inc_absorb(&state, seed, KYBER_SYMBYTES);
+    shake256_inc_absorb(&state, &nonce, 1);
+    shake256_inc_finalize(&state);
+    shake256_inc_squeeze(buf, KYBER_ETA2 * KYBER_N / 4, &state);
+    PQCLEAN_KYBER512_CLEAN_poly_cbd_eta2(r, buf);
+}
+
 void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2(poly *r, const uint8_t seed[KYBER_SYMBYTES], uint8_t nonce) {
     uint8_t buf[KYBER_ETA2 * KYBER_N / 4];
     prf(buf, sizeof(buf), seed, nonce);

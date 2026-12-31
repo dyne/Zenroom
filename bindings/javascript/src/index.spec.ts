@@ -147,6 +147,7 @@ test("Executes a zencode correctly", async (t) => {
     and I create the issuer key
     Then print my 'keyring'`);
   t.is(typeof result, "string");
+  t.true(result.endsWith("\n"));
   const r = JSON.parse(result);
   t.is(typeof r[random_name], "object");
   t.is(typeof r[random_name]["keyring"]["credential"], "string");

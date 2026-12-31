@@ -24,6 +24,7 @@ under the License.
  * SU=m, SU is Stack Usage
  */
 
+#include "operation_scratch.h"
 #include <stdlib.h>
 #include <string.h>
 #include "arch.h"
@@ -244,41 +245,32 @@ static uchar bmul(uchar x,uchar y)
 
 static unsign32 SubByte(unsign32 a)
 {
-    uchar b[4];
-    unpack(a,b);
-    b[0]=fbsub[b[0]];
-    b[1]=fbsub[b[1]];
-    b[2]=fbsub[b[2]];
-    b[3]=fbsub[b[3]];
-    return pack(b);
+    return (unsign32)fbsub[MR_TOBYTE(a)] |
+           ((unsign32)fbsub[MR_TOBYTE(a>>8)] << 8) |
+           ((unsign32)fbsub[MR_TOBYTE(a>>16)] << 16) |
+           ((unsign32)fbsub[MR_TOBYTE(a>>24)] << 24);
 }
 
-/* SU= 16 */
 static uchar product(unsign32 x,unsign32 y)
 {
-    /* dot product of two 4-byte arrays */
-    uchar xb[4],yb[4];
-    unpack(x,xb);
-    unpack(y,yb);
-    return bmul(xb[0],yb[0])^bmul(xb[1],yb[1])^bmul(xb[2],yb[2])^bmul(xb[3],yb[3]);
+    /* Dot product, in the same byte order as unpack. */
+    return bmul(MR_TOBYTE(x),MR_TOBYTE(y)) ^
+           bmul(MR_TOBYTE(x>>8),MR_TOBYTE(y>>8)) ^
+           bmul(MR_TOBYTE(x>>16),MR_TOBYTE(y>>16)) ^
+           bmul(MR_TOBYTE(x>>24),MR_TOBYTE(y>>24));
 }
 
 static unsign32 InvMixCol(unsign32 x)
 {
-    /* matrix Multiplication */
-    unsign32 y,m;
-    uchar b[4];
-
-    m=pack(InCo);
-    b[3]=product(m,x);
+    /* Matrix multiplication, in the same byte order as pack. */
+    unsign32 m=pack(InCo);
+    unsign32 y=(unsign32)product(m,x) << 24;
     m=ROTL24(m);
-    b[2]=product(m,x);
+    y|=(unsign32)product(m,x) << 16;
     m=ROTL24(m);
-    b[1]=product(m,x);
+    y|=(unsign32)product(m,x) << 8;
     m=ROTL24(m);
-    b[0]=product(m,x);
-    y=pack(b);
-    return y;
+    return y | product(m,x);
 }
 
 /* SU= 8 */
@@ -305,12 +297,12 @@ void AES_getreg(amcl_aes *a,char *ir)
 
 /* SU= 72 */
 /* Initialise cipher */
-int AES_init(amcl_aes* a,int mode,int nk,char *key,char *iv)
+int AMCL_(AES_INIT_WORKSPACE)(amcl_aes* a,int mode,int nk,char *key,char *iv,unsign32 work[8])
 {
     /* Key length Nk=16, 24 or 32 bytes */
     /* Key Scheduler. Create expanded encryption key */
     int i,j,k,N,nr;
-    unsign32 CipherKey[8];
+    unsign32 *CipherKey=work;
 
     nk/=4;
 
@@ -360,12 +352,20 @@ int AES_init(amcl_aes* a,int mode,int nk,char *key,char *iv)
     return 1;
 }
 
+int AES_init(amcl_aes* a,int mode,int nk,char *key,char *iv)
+{
+    AMCL_SCRATCH_FRAME;
+    typedef unsign32 block_words[8];
+    AMCL_SCRATCH_TEMP(block_words, work);
+    return AMCL_(AES_INIT_WORKSPACE)(a,mode,nk,key,iv,*work);
+}
+
 /* SU= 80 */
 /* Encrypt a single block */
-void AES_ecb_encrypt(amcl_aes *a,uchar *buff)
+void AMCL_(AES_ECB_ENCRYPT_WORKSPACE)(amcl_aes *a,uchar *buff,unsign32 work[8])
 {
     int i,j,k;
-    unsign32 p[4],q[4],*x,*y,*t;
+    unsign32 *p=work,*q=work+NB,*x,*y,*t;
 
     for (i=j=0; i<NB; i++,j+=4)
     {
@@ -428,6 +428,14 @@ void AES_ecb_encrypt(amcl_aes *a,uchar *buff)
         unpack(y[i],(uchar *)&buff[j]);
         x[i]=y[i]=0;   /* clean up stack */
     }
+}
+
+void AES_ecb_encrypt(amcl_aes *a,uchar *buff)
+{
+    AMCL_SCRATCH_FRAME;
+    typedef unsign32 block_words[8];
+    AMCL_SCRATCH_TEMP(block_words, work);
+    AMCL_(AES_ECB_ENCRYPT_WORKSPACE)(a,buff,*work);
 }
 
 /* SU= 80 */

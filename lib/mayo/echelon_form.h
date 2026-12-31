@@ -6,6 +6,7 @@
 
 #include <stdalign.h>
 #include <stdint.h>
+#include <string.h>
 #include <mem.h>
 #include <arithmetic.h>
 
@@ -57,11 +58,11 @@ ef_unpack_m_vec(int legs, const uint64_t *in, unsigned char *out) {
 
 // put matrix in row echelon form with ones on first nonzero entries *in
 // constant time*
-static inline void EF(unsigned char *A, int nrows, int ncols) {
+static inline void EF(unsigned char *A, int nrows, int ncols, struct mayo_sample_workspace *work) {
 
-	alignas (32) uint64_t _pivot_row[(K_MAX * O_MAX + 1 + 15) / 16];
-	alignas (32) uint64_t _pivot_row2[(K_MAX * O_MAX + 1 + 15) / 16];
-	alignas (32) uint64_t packed_A[((K_MAX * O_MAX + 1 + 15) / 16) * M_MAX] = {0};
+	uint64_t *_pivot_row = work->pivot, *_pivot_row2 = work->scaled;
+	uint64_t *packed_A = work->packed;
+	memset(packed_A, 0, sizeof work->packed);
 
 	int row_len = (ncols + 15) / 16;
 
@@ -132,7 +133,7 @@ static inline void EF(unsigned char *A, int nrows, int ncols) {
 		pivot_row += (-(int64_t)(~pivot_is_zero));
 	}
 
-	unsigned char temp[(O_MAX * K_MAX + 1 + 15)];
+	unsigned char *temp = work->unpacked;
 
 	// unbitslice the matrix A
 	for (int i = 0; i < nrows; i++) {
@@ -142,7 +143,7 @@ static inline void EF(unsigned char *A, int nrows, int ncols) {
 		}
 	}
 
-	mayo_secure_clear(temp, K_MAX * O_MAX + 1 + 15);
+	mayo_secure_clear(temp, sizeof work->unpacked);
 	mayo_secure_clear(_pivot_row, (K_MAX * O_MAX + 1 + 15) / 16 * 8);
 	mayo_secure_clear(_pivot_row2, (K_MAX * O_MAX + 1 + 15) / 16 * 8);
 	mayo_secure_clear(packed_A, ((K_MAX * O_MAX + 1 + 15) / 16) * M_MAX * 8);

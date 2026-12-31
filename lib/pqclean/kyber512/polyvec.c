@@ -135,17 +135,22 @@ void PQCLEAN_KYBER512_CLEAN_polyvec_invntt_tomont(polyvec *r) {
 *            - const polyvec *a: pointer to first input vector of polynomials
 *            - const polyvec *b: pointer to second input vector of polynomials
 **************************************************/
-void PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_montgomery(poly *r, const polyvec *a, const polyvec *b) {
+void PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_workspace(poly *r, const polyvec *a,
+        const polyvec *b, poly *work) {
     unsigned int i;
-    poly t;
 
     PQCLEAN_KYBER512_CLEAN_poly_basemul_montgomery(r, &a->vec[0], &b->vec[0]);
     for (i = 1; i < KYBER_K; i++) {
-        PQCLEAN_KYBER512_CLEAN_poly_basemul_montgomery(&t, &a->vec[i], &b->vec[i]);
-        PQCLEAN_KYBER512_CLEAN_poly_add(r, r, &t);
+        PQCLEAN_KYBER512_CLEAN_poly_basemul_montgomery(work, &a->vec[i], &b->vec[i]);
+        PQCLEAN_KYBER512_CLEAN_poly_add(r, r, work);
     }
 
     PQCLEAN_KYBER512_CLEAN_poly_reduce(r);
+}
+
+void PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_montgomery(poly *r, const polyvec *a, const polyvec *b) {
+    poly work;
+    PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_workspace(r, a, b, &work);
 }
 
 /*************************************************

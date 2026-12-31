@@ -195,6 +195,9 @@ When("set '' to '' base ''", function(dest, content, base)
 end)
 
 local function _delete_f(name)
+   if name == 'keyring' then
+      return ZEN.keyring_retire(WHO and uscore(WHO))
+   end
    have(name)
    ACK[name] = nil
    CODEC[name] = nil
@@ -205,6 +208,7 @@ When("remove ''", _delete_f)
 local function _rename_object(old_name, new_name)
    have(old_name)
    empty(new_name)
+   ZEN.keyring_rename_private_jwk(ACK[old_name], old_name, new_name)
    ACK[new_name] = ACK[old_name]
    ACK[old_name] = nil
    CODEC[new_name] = CODEC[old_name]

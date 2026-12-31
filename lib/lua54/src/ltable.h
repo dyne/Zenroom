@@ -35,6 +35,16 @@
 #define nodefromval(v)	cast(Node *, (v))
 
 
+/* A protected table access takes the VM slow path before looking up a slot. */
+#define zenheapmarked(L,t) (G(L)->zenheapglobals && (t)->zenheap == G(L)->zenheapgen)
+LUAI_DDEC(const TValue luaH_zenheapslot);
+LUAI_FUNC void luaH_zenheapstart (lua_State *L);
+LUAI_FUNC void luaH_zenheapread (lua_State *L, Table *t, const TValue *key);
+LUAI_FUNC void luaH_zenheapwrite (lua_State *L, Table *t, const TValue *key,
+                                 const TValue *value);
+LUAI_FUNC void luaH_zenheapattach (lua_State *L, Table *t);
+LUAI_FUNC void luaH_zenheapresult (lua_State *L, const TValue *value);
+
 LUAI_FUNC const TValue *luaH_getint (Table *t, lua_Integer key);
 LUAI_FUNC void luaH_setint (lua_State *L, Table *t, lua_Integer key,
                                                     TValue *value);

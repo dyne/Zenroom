@@ -141,6 +141,13 @@ __contract__(
   assigns(memory_slice(output, SHA3_512_HASHBYTES))
 );
 
+#define mlk_shake256_workspace MLK_NAMESPACE(shake256_workspace)
+void mlk_shake256_workspace(uint8_t *output, size_t outlen, const uint8_t *input,
+                             size_t inlen, uint64_t ctx[25]);
+#define mlk_sha3_512_workspace MLK_NAMESPACE(sha3_512_workspace)
+void mlk_sha3_512_workspace(uint8_t *output, const uint8_t *input, size_t inlen,
+                             uint64_t ctx[25]);
+
 #include "fips202_backend.h"
 #if !defined(MLK_FIPS202_BACKEND_IMPL) ||   \
     (!defined(MLK_USE_FIPS202_X2_NATIVE) && \

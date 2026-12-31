@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "params.h"
+#include "fips202.h"
 
 typedef struct {
   int32_t coeffs[N];
@@ -46,7 +47,14 @@ void poly_uniform(poly *a,
 void poly_uniform_eta(poly *a,
                       const uint8_t seed[CRHBYTES],
                       uint16_t nonce);
+#define MLDSA_ETA_BUFFER (2 * SHAKE256_RATE)
+#define poly_uniform_eta_workspace DILITHIUM_NAMESPACE(poly_uniform_eta_workspace)
+void poly_uniform_eta_workspace(poly *a, const uint8_t seed[CRHBYTES], uint16_t nonce,
+        uint8_t buf[MLDSA_ETA_BUFFER], uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]);
 #define poly_uniform_gamma1 DILITHIUM_NAMESPACE(poly_uniform_gamma1)
+#define poly_uniform_gamma1_workspace DILITHIUM_NAMESPACE(poly_uniform_gamma1_workspace)
+void poly_uniform_gamma1_workspace(poly *a, const uint8_t seed[CRHBYTES], uint16_t nonce,
+        uint8_t buf[POLYZ_PACKEDBYTES], uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]);
 void poly_uniform_gamma1(poly *a,
                          const uint8_t seed[CRHBYTES],
                          uint16_t nonce);
@@ -55,6 +63,8 @@ void poly_challenge(poly *c, const uint8_t seed[CTILDEBYTES]);
 
 #define polyeta_pack DILITHIUM_NAMESPACE(polyeta_pack)
 void polyeta_pack(uint8_t *r, const poly *a);
+#define polyeta_pack_workspace DILITHIUM_NAMESPACE(polyeta_pack_workspace)
+void polyeta_pack_workspace(uint8_t *r, const poly *a, uint8_t workspace[8]);
 #define polyeta_unpack DILITHIUM_NAMESPACE(polyeta_unpack)
 void polyeta_unpack(poly *r, const uint8_t *a);
 
@@ -65,6 +75,8 @@ void polyt1_unpack(poly *r, const uint8_t *a);
 
 #define polyt0_pack DILITHIUM_NAMESPACE(polyt0_pack)
 void polyt0_pack(uint8_t *r, const poly *a);
+#define polyt0_pack_workspace DILITHIUM_NAMESPACE(polyt0_pack_workspace)
+void polyt0_pack_workspace(uint8_t *r, const poly *a, uint32_t workspace[8]);
 #define polyt0_unpack DILITHIUM_NAMESPACE(polyt0_unpack)
 void polyt0_unpack(poly *r, const uint8_t *a);
 

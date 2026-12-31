@@ -85,7 +85,18 @@ function credential.aggregate_keys(keys)
    }
 end
 
+function credential.issuer_public(key)
+   local alpha, beta = ECP2.guarded_public(key, true)
+   if not alpha then alpha, beta = G2 * key.x, G2 * key.y end
+   return { alpha = alpha, beta = beta }
+end
+
 function credential.prepare_blind_sign(secret)
+   local gamma, commit, a, b, challenge, rk, rm, rr = ZEN.keyring_credential_request(secret, SALT)
+   if gamma then
+      return { public = gamma, commit = commit, sign = { a = a, b = b },
+               pi_s = { commit = challenge, rk = rk, rm = rm, rr = rr } }
+   end
    local gamma = G1 * secret
    local m = INT.new(sha256(secret)) % ECP.order()
    -- ElGamal commitment
@@ -114,8 +125,11 @@ function credential.blind_sign(sk, Lambda)
       2
    )
    local h = Lambda.commit
-   local a_tilde = Lambda.sign.a * sk.y
-   local b_tilde = h * sk.x + Lambda.sign.b * sk.y
+   local a_tilde, b_tilde = ECP.guarded_issuer(sk, Lambda.sign.a, h, Lambda.sign.b)
+   if not a_tilde then
+      a_tilde = Lambda.sign.a * sk.y
+      b_tilde = h * sk.x + Lambda.sign.b * sk.y
+   end
    -- sigma tilde
    return {
       h = h,
@@ -127,13 +141,14 @@ end
 function credential.aggregate_creds(sk, sigma_tilde)
    local agg_s = nil
    local first_h = nil
-   for k,v in pairs(sigma_tilde) do
+   for _,v in pairs(sigma_tilde) do
+      local unblind = ECP.guarded_multiply(v.a_tilde, sk) or v.a_tilde * sk
 	  if not agg_s then
-		 agg_s = v.b_tilde - v.a_tilde * sk
+		 agg_s = v.b_tilde - unblind
 		 first_h = v.h
 	  else
          agg_s =
-            agg_s + v.b_tilde - v.a_tilde * sk
+            agg_s + v.b_tilde - unblind
       end
    end
    -- aggregated sigma
@@ -144,6 +159,12 @@ function credential.aggregate_creds(sk, sigma_tilde)
 end
 
 function credential.prove_cred(verify, sigma, secret)
+   local kappa, nu, hp, sp, c, rr, rm =
+      ZEN.keyring_credential_proof(secret, SALT, verify.alpha, verify.beta, sigma.h, sigma.s)
+   if kappa then
+      return { kappa = kappa, nu = nu, sigma_prime = { h_prime = hp, s_prime = sp },
+               pi_v = { c = c, rr = rr, rm = rm } }
+   end
    local m = INT.new(sha256(secret)) % ECP.order()
    local r = INT.random()
    local r_prime = INT.random()
@@ -210,6 +231,12 @@ function credential.verify_cred(verify, Theta)
 end
 
 function credential.prove_cred_uid(vk, sigma, secret, uid)
+   local kappa, nu, hp, sp, c, rr, rm, zeta =
+      ZEN.keyring_credential_proof(secret, SALT, vk.alpha, vk.beta, sigma.h, sigma.s, ECP.hashtopoint(uid))
+   if kappa then
+      return { kappa = kappa, nu = nu, sigma_prime = { h_prime = hp, s_prime = sp },
+               pi_v = { c = c, rr = rr, rm = rm } }, zeta
+   end
    local m = INT.new(sha256(secret)) % ECP.order()
    local r = INT.random()
    -- material

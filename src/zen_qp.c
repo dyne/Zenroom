@@ -35,6 +35,7 @@
 #include <zen_error.h>
 #include <lua_functions.h>
 #include <zen_octet.h>
+#include <zen_keyring_guard.h>
 #include <zen_error.h>
 
 /*
@@ -73,11 +74,15 @@ extern int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_open(
 extern int PQCLEAN_KYBER512_CLEAN_crypto_kem_keypair(uint8_t *pk, uint8_t *sk);
 extern int PQCLEAN_KYBER512_CLEAN_crypto_kem_keypair_derand(uint8_t *pk, uint8_t *sk,
 	const uint8_t coins[64]);
-extern int PQCLEAN_KYBER512_CLEAN_crypto_pub_gen(uint8_t *pk, uint8_t *sk);
+extern int PQCLEAN_KYBER512_CLEAN_crypto_pub_gen(uint8_t *pk, const uint8_t *sk);
 extern int PQCLEAN_KYBER512_CLEAN_crypto_kem_enc(uint8_t *ct, uint8_t *ss, const uint8_t *pk);
 extern int PQCLEAN_KYBER512_CLEAN_crypto_kem_enc_derand(uint8_t *ct, uint8_t *ss,
 	const uint8_t *pk, const uint8_t coins[32]);
 extern int PQCLEAN_KYBER512_CLEAN_crypto_kem_dec(uint8_t *ss, const uint8_t *ct, const uint8_t *sk);
+extern size_t PQCLEAN_KYBER512_CLEAN_crypto_kem_dec_workspace_bytes(void);
+extern int PQCLEAN_KYBER512_CLEAN_crypto_kem_dec_workspace(uint8_t *ss, const uint8_t *ct,
+							   const uint8_t *sk, void *workspace);
+
 
 /*
 	MLKEM (FIPS203)
@@ -106,6 +111,9 @@ extern int mlkem512_enc_derand(uint8_t *ct, uint8_t *ss, const uint8_t *pk,
 							   const uint8_t *coins);
 extern int mlkem512_enc(uint8_t *ct, uint8_t *ss, const uint8_t *pk);
 extern int mlkem512_dec(uint8_t *ss, const uint8_t *ct, const uint8_t *sk);
+extern size_t mlkem512_dec_workspace_bytes(void);
+extern int mlkem512_dec_workspace(uint8_t *ss, const uint8_t *ct, const uint8_t *sk, void *workspace);
+
 extern int mlkem768_keypair_derand(uint8_t *pk, uint8_t *sk,
 								   const uint8_t *coins);
 extern int mlkem768_keypair(uint8_t *pk, uint8_t *sk);
@@ -133,11 +141,15 @@ extern int mlkem1024_dec(uint8_t *ss, const uint8_t *ct, const uint8_t *sk);
 extern int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair(uint8_t *pk, uint8_t *sk);
 extern int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_keypair_rng(uint8_t *pk, uint8_t *sk,
     zen_rng_callback fill, void *context);
-extern int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_pubgen(uint8_t *pk, uint8_t *sk);
+extern int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_pubgen(uint8_t *pk, const uint8_t *sk);
 extern int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_enc(uint8_t *ct, uint8_t *ss, const uint8_t *pk);
 extern int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_enc_rng(uint8_t *ct, uint8_t *ss, const uint8_t *pk,
     zen_rng_callback fill, void *context);
 extern int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec(uint8_t *ss, const uint8_t *ct, const uint8_t *sk);
+extern size_t PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec_workspace_bytes(void);
+extern int PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec_workspace(uint8_t *ss, const uint8_t *ct,
+							   const uint8_t *sk, void *workspace);
+
 
 
 /*
@@ -150,7 +162,220 @@ extern int pqcrystals_ml_dsa_44_zen_keypair(uint8_t *pk, uint8_t *sk, const uint
 extern int pqcrystals_ml_dsa_44_zen_signature(uint8_t *sig, size_t *siglen, const uint8_t *m, size_t mlen, const uint8_t *ctx, size_t ctxlen, const uint8_t *sk, const uint8_t *randbytes);
 extern int pqcrystals_ml_dsa_44_ref_verify(const uint8_t *sig, size_t siglen, const uint8_t *m, size_t mlen, const uint8_t *ctx, size_t ctxlen, const uint8_t *pk);
 extern int pqcrystals_ml_dsa_44_zen_pub_gen(uint8_t *pk, uint8_t *sk);
+extern size_t PQCLEAN_DILITHIUM2_CLEAN_consumer_workspace_bytes(void);
+extern int PQCLEAN_DILITHIUM2_CLEAN_crypto_pub_gen_workspace(uint8_t *pk, const uint8_t *sk, void *workspace);
+extern int PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_signature_workspace(uint8_t *sig, size_t *siglen,
+	const uint8_t *message, size_t length, const uint8_t *sk, void *workspace);
+extern size_t pqcrystals_ml_dsa_44_zen_consumer_workspace_bytes(void);
+extern int pqcrystals_ml_dsa_44_zen_pub_gen_workspace(uint8_t *pk, const uint8_t *sk, void *workspace);
+extern int pqcrystals_ml_dsa_44_zen_signature_workspace(uint8_t *sig, size_t *siglen,
+	const uint8_t *message, size_t length, const uint8_t *context, size_t ctxlen,
+	const uint8_t *sk, const uint8_t *random, void *workspace);
 
+
+
+struct qp_public_operation {
+	const struct qp_public_key *format;
+	octet *output;
+};
+
+struct qp_public_key {
+	enum zen_keyring_type type;
+	size_t private_bytes;
+	size_t public_bytes;
+	int (*derive)(uint8_t *output, const uint8_t *key);
+};
+
+static int mlkem512_publickey(uint8_t *output, const uint8_t *key) {
+	memcpy(output, key + MLKEM512_INDCPA_SECRETKEYBYTES, MLKEM512_PUBLICKEYBYTES);
+	return 0;
+}
+
+static const struct qp_public_key kyber512_public = {
+	ZEN_KEYRING_KYBER, PQCLEAN_KYBER512_CLEAN_CRYPTO_SECRETKEYBYTES,
+	PQCLEAN_KYBER512_CLEAN_CRYPTO_PUBLICKEYBYTES, PQCLEAN_KYBER512_CLEAN_crypto_pub_gen
+};
+
+static const struct qp_public_key mlkem512_public = {
+	ZEN_KEYRING_MLKEM512, MLKEM512_SECRETKEYBYTES, MLKEM512_PUBLICKEYBYTES, mlkem512_publickey
+};
+
+static const struct qp_public_key sntrup761_public = {
+	ZEN_KEYRING_NTRUP, PQCLEAN_SNTRUP761_CLEAN_CRYPTO_SECRETKEYBYTES,
+	PQCLEAN_SNTRUP761_CLEAN_CRYPTO_PUBLICKEYBYTES, PQCLEAN_SNTRUP761_CLEAN_crypto_kem_pubgen
+};
+
+static bool qp_guarded_public_key(void *context, const unsigned char *key, size_t length,
+				 const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct qp_public_operation *args = context;
+	(void)second;
+	(void)scratch;
+	return !second_len && length == args->format->private_bytes &&
+	       args->format->derive((uint8_t *)args->output->val, key) == 0;
+}
+
+static int qp_use_guarded_public_key(lua_State *L, const struct qp_public_key *format) {
+	const struct zen_keyring_operation operation = {
+		1U << format->type, ZEN_KEYRING_VALUE, 0, qp_guarded_public_key
+	};
+	octet *output = o_new(L, format->public_bytes);
+	if(!output) return luaL_error(L, "Could not create public key");
+	struct qp_public_operation args = { format, output };
+	if(zen_keyring_ref_run_public(L, 1, &operation, &args) != ZEN_KEYRING_OK)
+		return luaL_error(L, "Guarded PQ public key operation failed");
+	output->len = format->public_bytes;
+	return 1;
+}
+
+struct qp_decapsulation {
+	enum zen_keyring_type type;
+	size_t private_bytes, ciphertext_bytes, output_bytes;
+	size_t (*workspace_bytes)(void);
+	int (*decapsulate)(uint8_t *out, const uint8_t *ciphertext, const uint8_t *key, void *scratch);
+};
+
+struct qp_dec_arguments {
+	const struct qp_decapsulation *format;
+	const octet *ciphertext;
+};
+
+static const struct qp_decapsulation kyber512_decapsulation = {
+	ZEN_KEYRING_KYBER, PQCLEAN_KYBER512_CLEAN_CRYPTO_SECRETKEYBYTES,
+	PQCLEAN_KYBER512_CLEAN_CRYPTO_CIPHERTEXTBYTES, KYBER_SSBYTES,
+	PQCLEAN_KYBER512_CLEAN_crypto_kem_dec_workspace_bytes, PQCLEAN_KYBER512_CLEAN_crypto_kem_dec_workspace
+};
+
+static const struct qp_decapsulation mlkem512_decapsulation = {
+	ZEN_KEYRING_MLKEM512, MLKEM512_SECRETKEYBYTES, MLKEM512_CIPHERTEXTBYTES, MLKEM512_BYTES,
+	mlkem512_dec_workspace_bytes, mlkem512_dec_workspace
+};
+
+static const struct qp_decapsulation sntrup761_decapsulation = {
+	ZEN_KEYRING_NTRUP, PQCLEAN_SNTRUP761_CLEAN_CRYPTO_SECRETKEYBYTES,
+	PQCLEAN_SNTRUP761_CLEAN_CRYPTO_CIPHERTEXTBYTES, PQCLEAN_SNTRUP761_CLEAN_CRYPTO_BYTES,
+	PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec_workspace_bytes,
+	PQCLEAN_SNTRUP761_CLEAN_crypto_kem_dec_workspace
+};
+
+static bool qp_guarded_decapsulation(void *context, const unsigned char *key, size_t length,
+				     unsigned char *result, unsigned char *scratch) {
+	const struct qp_dec_arguments *args = context;
+	if(length != args->format->private_bytes) return false;
+	return args->format->decapsulate(result, (const uint8_t *)args->ciphertext->val, key, scratch) == 0;
+}
+
+static int qp_use_guarded_decapsulation(lua_State *L, const struct qp_decapsulation *format) {
+	const octet *ciphertext = o_arg(L, 2);
+	if(!ciphertext || (size_t)ciphertext->len != format->ciphertext_bytes) {
+		o_free(L, ciphertext);
+		return luaL_error(L, "Invalid guarded KEM ciphertext");
+	}
+	const struct zen_keyring_kem_operation operation = {
+		format->type, format->workspace_bytes(), qp_guarded_decapsulation
+	};
+	struct qp_dec_arguments args = { format, ciphertext };
+	enum zen_keyring_result result = format->output_bytes == ZEN_KEM_SECRET_BYTES ?
+		zen_keyring_ref_run_kem(L, 1, &operation, &args) : ZEN_KEYRING_DENIED;
+	o_free(L, ciphertext);
+	if(result != ZEN_KEYRING_OK) return luaL_error(L, "Guarded KEM decapsulation failed (%d)", result);
+	return 1;
+}
+
+struct qp_signature_algorithm {
+	enum zen_keyring_type type;
+	size_t private_bytes, public_bytes, signature_bytes;
+	size_t (*workspace_bytes)(void);
+	int (*derive)(uint8_t *output, const uint8_t *key, void *workspace);
+};
+
+static const struct qp_signature_algorithm dilithium2_signature = {
+	ZEN_KEYRING_DILITHIUM, PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_SECRETKEYBYTES,
+	PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_PUBLICKEYBYTES, PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_BYTES,
+	PQCLEAN_DILITHIUM2_CLEAN_consumer_workspace_bytes, PQCLEAN_DILITHIUM2_CLEAN_crypto_pub_gen_workspace
+};
+
+static const struct qp_signature_algorithm mldsa44_signature = {
+	ZEN_KEYRING_MLDSA44, pqcrystals_ml_dsa_44_SECRETKEYBYTES, pqcrystals_ml_dsa_44_PUBLICKEYBYTES,
+	pqcrystals_ml_dsa_44_BYTES, pqcrystals_ml_dsa_44_zen_consumer_workspace_bytes,
+	pqcrystals_ml_dsa_44_zen_pub_gen_workspace
+};
+
+struct qp_signature_arguments {
+	zenroom_t *vm;
+	const struct qp_signature_algorithm *algorithm;
+	const octet *message, *context;
+	octet *output;
+	bool appended;
+};
+
+static bool qp_guarded_signature(void *context, const unsigned char *key, size_t length,
+				 const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct qp_signature_arguments *args = context;
+	(void)second;
+	if(second_len || length != args->algorithm->private_bytes) return false;
+	uint8_t *output = (uint8_t *)args->output->val;
+	if(!args->message) {
+		if(args->algorithm->derive(output, key, scratch) != 0) return false;
+		args->output->len = args->algorithm->public_bytes;
+		return true;
+	}
+	size_t written = 0;
+	const uint8_t *message = (const uint8_t *)args->message->val;
+	const size_t mlen = args->message->len;
+	int result;
+	if(args->algorithm->type == ZEN_KEYRING_MLDSA44) {
+		uint8_t *random = scratch;
+		int sum = 0;
+		if(args->vm->random_external) {
+			for(size_t i = 0; i < 64; i++) sum += args->vm->random_seed[i];
+		}
+		if(!args->vm->random_external || sum) {
+			if(zen_rng_fill(args->vm, random, 32) != 0) return false;
+		} else memset(random, 0, 32);
+		const octet *ctx = args->context;
+		result = pqcrystals_ml_dsa_44_zen_signature_workspace(output, &written, message, mlen,
+			ctx ? (const uint8_t *)ctx->val : NULL, ctx ? ctx->len : 0, key, random, scratch + 32);
+	} else {
+		result = PQCLEAN_DILITHIUM2_CLEAN_crypto_sign_signature_workspace(output, &written, message,
+									       mlen, key, scratch);
+	}
+	if(result || written != args->algorithm->signature_bytes) return false;
+	if(args->appended) {
+		memcpy(output + written, message, mlen);
+		written += mlen;
+	}
+	args->output->len = written;
+	return true;
+}
+
+static int qp_use_guarded_signature(lua_State *L, const struct qp_signature_algorithm *algorithm,
+				    bool sign, bool appended) {
+	const octet *message = sign ? o_arg(L, 2) : NULL;
+	if(sign && !message) return luaL_error(L, "Could not read the PQ signing message");
+	const octet *ctx = algorithm->type == ZEN_KEYRING_MLDSA44 && sign ?
+			   luaL_testudata(L, 3, "zenroom.octet") : NULL;
+	if(ctx && (ctx->len < 0 || ctx->len > 255 || ctx->len > ctx->max || !ctx->val)) {
+		o_free(L, message);
+		return luaL_error(L, "Invalid guarded ML-DSA context");
+	}
+	const size_t extra = appended && message ? (size_t)message->len : 0;
+	const size_t size = (sign ? algorithm->signature_bytes : algorithm->public_bytes) + extra;
+	octet *output = size <= MAX_OCTET ? o_new(L, size) : NULL;
+	const size_t random = sign && algorithm->type == ZEN_KEYRING_MLDSA44 ? 32 : 0;
+	const struct zen_keyring_operation operation = {
+		1U << algorithm->type, ZEN_KEYRING_VALUE, algorithm->workspace_bytes() + random,
+		qp_guarded_signature
+	};
+	enum zen_keyring_result result = ZEN_KEYRING_UNAVAILABLE;
+	if(output) {
+		struct qp_signature_arguments args = { zen_get_context(L), algorithm, message, ctx, output, appended };
+		result = sign ? zen_keyring_ref_run(L, 1, &operation, &args) :
+				zen_keyring_ref_run_public(L, 1, &operation, &args);
+	}
+	o_free(L, message);
+	if(result != ZEN_KEYRING_OK) return luaL_error(L, "Guarded PQ signature operation failed (%d)", result);
+	return 1;
+}
 
 /*#######################################*/
 /*              Dilithium 2              */
@@ -179,6 +404,7 @@ end:
 }
 
 static int qp_signature_pubgen(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_signature(L, &dilithium2_signature, false, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL;
@@ -210,6 +436,7 @@ static int qp_signature_pubcheck(lua_State *L) {
 }
 
 static int qp_sign(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_signature(L, &dilithium2_signature, true, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL;
@@ -237,6 +464,7 @@ end:
 
 // generate an octet which is signature+message
 static int qp_signed_message(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_signature(L, &dilithium2_signature, true, true);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL;
@@ -359,6 +587,7 @@ static int qp_kem_keygen(lua_State *L) {
 }
 
 static int qp_kem_pubgen(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_public_key(L, &kyber512_public);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL;
@@ -444,6 +673,7 @@ end:
 }
 
 static int qp_dec(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_decapsulation(L, &kyber512_decapsulation);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *ct = NULL;
@@ -611,6 +841,12 @@ static int mlkem_keygen(lua_State *L) {
 
  */ 
 static int mlkem_pubgen(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) {
+		const char *variant = lua_tostring(L, 2);
+		if(variant && _get_mlkem_type(variant) != MLKEM512)
+			return luaL_error(L, "Guarded key type requires ML-KEM-512");
+		return qp_use_guarded_public_key(L, &mlkem512_public);
+	}
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL;
@@ -936,6 +1172,12 @@ end:
  -- Output: ok 
  */ 
 static int mlkem_dec(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) {
+		const char *variant = lua_tostring(L, 3);
+		if(variant && _get_mlkem_type(variant) != MLKEM512)
+			return luaL_error(L, "Guarded key type requires ML-KEM-512");
+		return qp_use_guarded_decapsulation(L, &mlkem512_decapsulation);
+	}
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *ct = NULL;
@@ -1020,6 +1262,7 @@ end:
 }
 
 static int qp_sntrup_kem_pubgen(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_public_key(L, &sntrup761_public);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = o_arg(L, 1); SAFE_GOTO(sk, "Could not allocate secret key");
@@ -1100,6 +1343,7 @@ end:
 }
 
 static int qp_sntrup_kem_dec(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_decapsulation(L, &sntrup761_decapsulation);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *ct = NULL;
@@ -1219,6 +1463,7 @@ static int ml_dsa_44_keypair(lua_State *L)   {
 
  */
 static int ml_dsa_44_signature_pubgen(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_signature(L, &mldsa44_signature, false, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL;
@@ -1257,6 +1502,7 @@ end:
 	sign = QP.mldsa44_signature(keys.private,m)
  */
 static int ml_dsa_44_signature(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return qp_use_guarded_signature(L, &mldsa44_signature, true, false);
 /*************************************************
 * Name:        crypto_sign_signature
 *
@@ -1470,6 +1716,7 @@ int luaopen_qp(lua_State *L) {
 		{"kemsscheck", qp_kem_sscheck},
 		{"kemctcheck", qp_kem_ctcheck},
 		{"enc", qp_enc},
+		{"kem_equal", zen_keyring_kem_equal},
 		{"dec", qp_dec},
 		// ML-KEM
 		{"mlkem_keygen",   mlkem_keygen},

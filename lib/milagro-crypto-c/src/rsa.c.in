@@ -28,10 +28,11 @@ under the License.
 #include "rsa_support.h"
 
 /* generate an RSA key pair */
-void RSA_WWW_KEY_PAIR(csprng *RNG,sign32 e,rsa_private_key_WWW *PRIV,rsa_public_key_WWW *PUB,octet *P, octet* Q)
+void RSA_WWW_KEY_PAIR_WORKSPACE(csprng *RNG,sign32 e,rsa_private_key_WWW *PRIV,
+        rsa_public_key_WWW *PUB,octet *P,octet *Q,RSA_WWW_key_workspace *work)
 {
     /* IEEE1363 A16.11/A16.12 more or less */
-    BIG_XXX t[HFLEN_WWW],p1[HFLEN_WWW],q1[HFLEN_WWW];
+    BIG_XXX *t=work->t,*p1=work->p1,*q1=work->q1;
 
     if (RNG!=NULL)
     {
@@ -39,28 +40,28 @@ void RSA_WWW_KEY_PAIR(csprng *RNG,sign32 e,rsa_private_key_WWW *PRIV,rsa_public_
         for (;;)
         {
 
-            FF_WWW_random(PRIV->p,RNG,HFLEN_WWW);
+            FF_WWW_key_random(PRIV->p,RNG,HFLEN_WWW,&work->field);
             while (FF_WWW_lastbits(PRIV->p,2)!=3) FF_WWW_inc(PRIV->p,1,HFLEN_WWW);
-            while (!FF_WWW_prime(PRIV->p,RNG,HFLEN_WWW))
+            while (!FF_WWW_key_prime(PRIV->p,RNG,HFLEN_WWW,&work->field))
                 FF_WWW_inc(PRIV->p,4,HFLEN_WWW);
 
             FF_WWW_copy(p1,PRIV->p,HFLEN_WWW);
             FF_WWW_dec(p1,1,HFLEN_WWW);
 
-            if (FF_WWW_cfactor(p1,e,HFLEN_WWW)) continue;
+            if (FF_WWW_key_cfactor(p1,e,HFLEN_WWW,&work->field)) continue;
             break;
         }
 
         for (;;)
         {
-            FF_WWW_random(PRIV->q,RNG,HFLEN_WWW);
+            FF_WWW_key_random(PRIV->q,RNG,HFLEN_WWW,&work->field);
             while (FF_WWW_lastbits(PRIV->q,2)!=3) FF_WWW_inc(PRIV->q,1,HFLEN_WWW);
-            while (!FF_WWW_prime(PRIV->q,RNG,HFLEN_WWW))
+            while (!FF_WWW_key_prime(PRIV->q,RNG,HFLEN_WWW,&work->field))
                 FF_WWW_inc(PRIV->q,4,HFLEN_WWW);
 
             FF_WWW_copy(q1,PRIV->q,HFLEN_WWW);
             FF_WWW_dec(q1,1,HFLEN_WWW);
-            if (FF_WWW_cfactor(q1,e,HFLEN_WWW)) continue;
+            if (FF_WWW_key_cfactor(q1,e,HFLEN_WWW,&work->field)) continue;
 
             break;
         }
@@ -78,26 +79,33 @@ void RSA_WWW_KEY_PAIR(csprng *RNG,sign32 e,rsa_private_key_WWW *PRIV,rsa_public_
         FF_WWW_dec(q1,1,HFLEN_WWW);
     }
 
-    FF_WWW_mul(PUB->n,PRIV->p,PRIV->q,HFLEN_WWW);
+    FF_WWW_key_mul(PUB->n,PRIV->p,PRIV->q,HFLEN_WWW,&work->field);
     PUB->e=e;
 
     FF_WWW_copy(t,p1,HFLEN_WWW);
     FF_WWW_shr(t,HFLEN_WWW);
     FF_WWW_init(PRIV->dp,e,HFLEN_WWW);
-    FF_WWW_invmodp(PRIV->dp,PRIV->dp,t,HFLEN_WWW);
+    FF_WWW_key_invmodp(PRIV->dp,PRIV->dp,t,HFLEN_WWW,&work->field);
     if (FF_WWW_parity(PRIV->dp)==0) FF_WWW_add(PRIV->dp,PRIV->dp,t,HFLEN_WWW);
     FF_WWW_norm(PRIV->dp,HFLEN_WWW);
 
     FF_WWW_copy(t,q1,HFLEN_WWW);
     FF_WWW_shr(t,HFLEN_WWW);
     FF_WWW_init(PRIV->dq,e,HFLEN_WWW);
-    FF_WWW_invmodp(PRIV->dq,PRIV->dq,t,HFLEN_WWW);
+    FF_WWW_key_invmodp(PRIV->dq,PRIV->dq,t,HFLEN_WWW,&work->field);
     if (FF_WWW_parity(PRIV->dq)==0) FF_WWW_add(PRIV->dq,PRIV->dq,t,HFLEN_WWW);
     FF_WWW_norm(PRIV->dq,HFLEN_WWW);
 
-    FF_WWW_invmodp(PRIV->c,PRIV->p,PRIV->q,HFLEN_WWW);
+    FF_WWW_key_invmodp(PRIV->c,PRIV->p,PRIV->q,HFLEN_WWW,&work->field);
 
     return;
+}
+
+void RSA_WWW_KEY_PAIR(csprng *RNG,sign32 e,rsa_private_key_WWW *PRIV,
+        rsa_public_key_WWW *PUB,octet *P,octet *Q)
+{
+    RSA_WWW_key_workspace work;
+    RSA_WWW_KEY_PAIR_WORKSPACE(RNG,e,PRIV,PUB,P,Q,&work);
 }
 
 /* destroy the Private Key structure */
@@ -127,17 +135,17 @@ void RSA_WWW_ENCRYPT(rsa_public_key_WWW *PUB,octet *F,octet *G)
 }
 
 /* RSA decryption with the private key */
-void RSA_WWW_DECRYPT(rsa_private_key_WWW *PRIV,octet *G,octet *F)
+void RSA_WWW_DECRYPT_WORKSPACE(rsa_private_key_WWW *PRIV,octet *G,octet *F,RSA_WWW_private_workspace *work)
 {
-    BIG_XXX g[FFLEN_WWW],t[FFLEN_WWW],jp[HFLEN_WWW],jq[HFLEN_WWW];
+    BIG_XXX *g=work->input,*t=work->product,*jp=work->jp,*jq=work->jq;
 
     FF_WWW_fromOctet(g,G,FFLEN_WWW);
 
-    FF_WWW_dmod(jp,g,PRIV->p,HFLEN_WWW);
-    FF_WWW_dmod(jq,g,PRIV->q,HFLEN_WWW);
+    FF_WWW_key_dmod(jp,g,PRIV->p,HFLEN_WWW,&work->field);
+    FF_WWW_key_dmod(jq,g,PRIV->q,HFLEN_WWW,&work->field);
 
-    FF_WWW_skpow(jp,jp,PRIV->dp,PRIV->p,HFLEN_WWW,HFLEN_WWW);
-    FF_WWW_skpow(jq,jq,PRIV->dq,PRIV->q,HFLEN_WWW,HFLEN_WWW);
+    FF_WWW_key_skpow(jp,jp,PRIV->dp,PRIV->p,HFLEN_WWW,HFLEN_WWW,&work->field);
+    FF_WWW_key_skpow(jq,jq,PRIV->dq,PRIV->q,HFLEN_WWW,HFLEN_WWW,&work->field);
 
 
     FF_WWW_zero(g,FFLEN_WWW);
@@ -148,15 +156,20 @@ void RSA_WWW_DECRYPT(rsa_private_key_WWW *PRIV,octet *G,octet *F)
     FF_WWW_sub(jq,jq,jp,HFLEN_WWW);
     FF_WWW_norm(jq,HFLEN_WWW);
 
-    FF_WWW_mul(t,PRIV->c,jq,HFLEN_WWW);
-    FF_WWW_dmod(jq,t,PRIV->q,HFLEN_WWW);
+    FF_WWW_key_mul(t,PRIV->c,jq,HFLEN_WWW,&work->field);
+    FF_WWW_key_dmod(jq,t,PRIV->q,HFLEN_WWW,&work->field);
 
-    FF_WWW_mul(t,jq,PRIV->p,HFLEN_WWW);
+    FF_WWW_key_mul(t,jq,PRIV->p,HFLEN_WWW,&work->field);
     FF_WWW_add(g,t,g,FFLEN_WWW);
     FF_WWW_norm(g,FFLEN_WWW);
 
-    FF_WWW_toOctet(F,g,FFLEN_WWW);
+    FF_WWW_toOctet_consume(F,g,FFLEN_WWW);
 
     return;
 }
 
+void RSA_WWW_DECRYPT(rsa_private_key_WWW *PRIV,octet *G,octet *F)
+{
+    RSA_WWW_private_workspace work;
+    RSA_WWW_DECRYPT_WORKSPACE(PRIV,G,F,&work);
+}

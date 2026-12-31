@@ -52,6 +52,7 @@ static bool populate(void *arg, unsigned char *first, unsigned char *second,
 		     unsigned char *scratch) {
 	struct fixture *f = arg;
 	sfpool_t *pool = f->vm->keyring_pool;
+	const struct keyring_owner *owner = (const struct keyring_owner *)pool;
 	f->called++;
 	f->free_in_writer = pool->free_count;
 	assert_range(pool, first, f->first);
@@ -62,12 +63,12 @@ static bool populate(void *arg, unsigned char *first, unsigned char *second,
 		memset(second, 0x32, f->second);
 	} else assert(!second);
 	if(f->scratch) {
-		assert_range(pool, scratch, f->scratch);
+		assert_range(owner->workspace.data ? (sfpool_t *)&owner->workspace : pool,
+			     scratch, f->scratch);
 		assert(scratch != first && scratch != second);
 		memset(scratch, 0x33, f->scratch);
 	} else assert(!scratch);
 	const struct keyring_write grant = { ZEN_KEYRING_FSP, populate };
-	const struct keyring_owner *owner = (const struct keyring_owner *)pool;
 	assert(keyring_insert(f->vm, &owner->identity, &grant, ZEN_KEYRING_FSP,
 			      32, 0, 0, f) == ZEN_KEYRING_BUSY);
 	return f->succeed;
@@ -97,6 +98,75 @@ static void assert_slot(zenroom_t *vm, enum zen_keyring_type type,
 	}
 }
 
+static void check_aes_inverse_schedule(void) {
+	char key[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+	const unsigned char plaintext[16] = {
+		0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+		0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
+	};
+	const unsigned char ciphertext[16] = {
+		0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30,
+		0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a
+	};
+	unsigned char block[16];
+	memcpy(block, plaintext, sizeof block);
+	amcl_aes aes;
+	assert(AES_init(&aes, ECB, sizeof key, key, NULL));
+	AES_ecb_encrypt(&aes, block);
+	assert(!memcmp(block, ciphertext, sizeof block));
+	AES_ecb_decrypt(&aes, block);
+	assert(!memcmp(block, plaintext, sizeof block));
+	AES_end(&aes);
+	puts("keyring consumers: scalar AES forward and inverse key schedules passed the AES-128 block vector");
+}
+
+static void check_generation_binding(void) {
+	zenroom_t vm = { .sfpool_blocknum = 3, .sfpool_blocksize = ZEN_KEYRING_BLOCK_SIZE };
+	assert(zen_keyring_pool_setup(&vm));
+	assert(zen_keyring_enter(&vm, ZEN_KEYRING_REQUEST));
+	struct zen_keyring_identity identity;
+	assert(zen_keyring_store_identity(&vm, &identity));
+	struct fixture f = { .vm = &vm, .first = 32, .second = 48,
+			     .scratch = ZEN_KEYRING_BLOCK_SIZE + 1 };
+	const struct zen_keyring_generator generator = {
+		.type = ZEN_KEYRING_ISSUER, .first = f.first, .second = f.second,
+		.scratch = f.scratch, .write = populate
+	};
+	struct zen_keyring_bound_ref binding;
+	assert(zen_keyring_generate(&vm, &identity, "alice", &generator, &f)
+	       == ZEN_KEYRING_WRITE_FAILED);
+	assert(!map_of(&vm) && vm.keyring_pool->free_count == 3 && f.called == 1);
+	assert(!((struct keyring_owner *)vm.keyring_pool)->workspace.data);
+	assert(zen_keyring_resolve_binding(&vm, &identity, "keyring", "alice", &binding)
+	       == ZEN_KEYRING_MISSING);
+
+	f.succeed = true;
+	assert(zen_keyring_generate(&vm, &identity, "alice", &generator, &f) == ZEN_KEYRING_OK);
+	assert_slot(&vm, ZEN_KEYRING_ISSUER, f.first, f.second);
+	assert(!((struct keyring_owner *)vm.keyring_pool)->workspace.data);
+	assert(zen_keyring_resolve_binding(&vm, &identity, "keyring", "alice", &binding)
+	       == ZEN_KEYRING_OK);
+	assert(map_of(&vm)->bindings[ZEN_KEYRING_ISSUER] == binding.route);
+	assert(zen_keyring_generate(&vm, &identity, "alice", &generator, &f) == ZEN_KEYRING_DUPLICATE);
+	assert(f.called == 2);
+	assert(zen_keyring_resolve_binding(&vm, &identity, "keyring", "bob", &binding)
+	       == ZEN_KEYRING_MISSING);
+	assert(zen_keyring_resolve_binding(&vm, &identity, "keyring", NULL, &binding)
+	       == ZEN_KEYRING_MISSING);
+
+	zen_keyring_request_cleanup(&vm);
+	zen_keyring_leave(&vm, ZEN_KEYRING_REQUEST, true);
+	assert(zen_keyring_generate(&vm, &identity, "alice", &generator, &f) == ZEN_KEYRING_EXPIRED);
+	assert(zen_keyring_enter(&vm, ZEN_KEYRING_REQUEST));
+	assert(zen_keyring_store_identity(&vm, &identity));
+	assert(zen_keyring_generate(&vm, &identity, "alice", &generator, &f) == ZEN_KEYRING_OK);
+	zen_keyring_request_cleanup(&vm);
+	zen_keyring_leave(&vm, ZEN_KEYRING_REQUEST, true);
+	zen_keyring_pool_release(&vm);
+	assert(!vm.keyring_pool);
+	puts("L7.1 producer published only complete destinations in its owning scope");
+}
+
 static struct {
 	zenroom_t *Z;
 	struct zen_keyring_identity identity;
@@ -106,8 +176,33 @@ static struct {
 	int receipt;
 } overwrite;
 
+#if defined(__linux__) || defined(__EMSCRIPTEN__)
+struct overwrite_span {
+	unsigned char *bytes;
+	size_t length;
+	unsigned char initial;
+};
+
+static struct {
+	struct overwrite_span spans[3];
+	unsigned int count, calls;
+} span_overwrite;
+#endif
+
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
 static ssize_t test_random(void *ptr, size_t len, unsigned int flags) {
+	for(unsigned int i = 0; i < span_overwrite.count; i++) {
+		const struct overwrite_span *span = &span_overwrite.spans[i];
+		if(ptr != span->bytes) continue;
+		assert(flags == GRND_NONBLOCK && len == span->length);
+		assert(span_overwrite.calls / 2 == i);
+		const unsigned int pass = span_overwrite.calls++;
+		if(pass % 2) {
+			for(size_t j = 0; j < len; j++) assert(span->bytes[j] == 0x50 + pass);
+		} else assert(span->bytes[0] == span->initial);
+		memset(ptr, 0x51 + pass, len);
+		return (ssize_t)len;
+	}
 	if(!overwrite.Z) return getrandom(ptr, len, flags);
 	assert(flags == GRND_NONBLOCK && len == ZEN_KEYRING_BLOCK_SIZE);
 	assert(!map_of(overwrite.Z) && !zen_keyring_store_matches(overwrite.Z, &overwrite.identity));
@@ -133,6 +228,142 @@ static ssize_t test_random(void *ptr, size_t len, unsigned int flags) {
 #endif
 
 #if defined(__linux__) || defined(__EMSCRIPTEN__)
+static void start_span_overwrite(const struct overwrite_span *spans, unsigned int count) {
+	assert(count && count <= 3 && !span_overwrite.count);
+	memcpy(span_overwrite.spans, spans, count * sizeof(*spans));
+	span_overwrite.count = count;
+	span_overwrite.calls = 0;
+#if defined(__EMSCRIPTEN__)
+	uint32_t view[9];
+	for(unsigned int i = 0; i < count; i++) {
+		view[3 * i] = (uint32_t)(uintptr_t)spans[i].bytes;
+		view[3 * i + 1] = (uint32_t)spans[i].length;
+		view[3 * i + 2] = spans[i].initial;
+	}
+	EM_ASM({
+		const crypto = require('node:crypto');
+		const start = $0 >>> 2;
+		const spans = [];
+		for (let i = 0; i < $1; i++)
+			spans.push(HEAPU32.slice(start + 3 * i, start + 3 * i + 3));
+		const randomFill = crypto.randomFillSync;
+		Module.restoreSpanEntropy = () => { crypto.randomFillSync = randomFill; };
+		Module.spanEntropyCalls = 0;
+		crypto.randomFillSync = (buf, off, len) => {
+			const index = spans.findIndex(span => span[0] === off);
+			if (index < 0) return randomFill(buf, off, len);
+			const pass = Module.spanEntropyCalls++;
+			if (len !== spans[index][1] || index !== (pass >> 1) ||
+			    ((pass & 1) ? buf.subarray(off, off + len).some(byte => byte !== 0x50 + pass) :
+					  buf[off] !== spans[index][2])) {
+				console.error('unexpected or incomplete subspan overwrite');
+				process.exit(2);
+			}
+			buf.fill(0x51 + pass, off, off + len);
+		};
+	}, view, count);
+#endif
+}
+
+static void stop_span_overwrite(unsigned int passes) {
+#if defined(__EMSCRIPTEN__)
+	span_overwrite.calls = EM_ASM_INT({
+		Module.restoreSpanEntropy();
+		return Module.spanEntropyCalls;
+	});
+#endif
+	assert(span_overwrite.calls == passes);
+	span_overwrite.count = 0;
+}
+
+static bool cache_session(void *context, const unsigned char *key, size_t length,
+			  const unsigned char *previous, unsigned char *scratch) {
+	const struct fixture *f = context;
+	assert(key && length == 32 && key[0] == 0x31);
+	if(f->first) assert(previous && previous[0] == f->first);
+	else assert(!previous);
+	memset(scratch, (unsigned char)f->second, ZEN_FSP_SESSION_BYTES);
+	return f->succeed;
+}
+
+static bool create_kem_result(void *context, const unsigned char *key, size_t length,
+			      unsigned char *destination, unsigned char *scratch) {
+	const unsigned char *mark = context;
+	assert(key && length == 32 && key[0] == 0x31 && !scratch);
+	memset(destination, *mark, ZEN_KEM_SECRET_BYTES);
+	return true;
+}
+
+static void check_consumer_retirement(void) {
+	zenroom_t vm = { .sfpool_blocknum = 4, .sfpool_blocksize = ZEN_KEYRING_BLOCK_SIZE };
+	assert(zen_keyring_pool_setup(&vm));
+	assert(zen_keyring_enter(&vm, ZEN_KEYRING_REQUEST));
+	struct zen_keyring_identity identity;
+	assert(zen_keyring_store_identity(&vm, &identity));
+	struct fixture f = { .vm = &vm, .first = 32, .succeed = true };
+	struct zen_keyring_generator generator = {
+		.type = ZEN_KEYRING_FSP, .first = 32, .write = populate
+	};
+	assert(zen_keyring_generate(&vm, &identity, NULL, &generator, &f) == ZEN_KEYRING_OK);
+	generator.type = ZEN_KEYRING_KYBER;
+	assert(zen_keyring_generate(&vm, &identity, NULL, &generator, &f) == ZEN_KEYRING_OK);
+
+	struct keyring_map *map = map_of(&vm);
+	const struct zen_keyring_fsp_operation operation = {
+		.workspace = ZEN_FSP_SESSION_BYTES, .cache_session = true, .run = cache_session
+	};
+	const unsigned int route = map->bindings[ZEN_KEYRING_FSP];
+	f.first = 0;
+	f.second = 0x61;
+	assert(zen_keyring_run_fsp(&vm, &identity, route, NULL, &operation, &f) == ZEN_KEYRING_OK);
+	assert(map->fsp_session_ready);
+	const struct overwrite_span cached = {map->fsp_session, sizeof map->fsp_session, 0x61};
+	start_span_overwrite(&cached, 1);
+	f.first = 0x61;
+	f.second = 0x62;
+	f.succeed = false;
+	assert(zen_keyring_run_fsp(&vm, &identity, route, NULL, &operation, &f) == ZEN_KEYRING_OPERATION_FAILED);
+	stop_span_overwrite(0);
+	for(size_t i = 0; i < sizeof map->fsp_session; i++) assert(map->fsp_session[i] == 0x61);
+
+	start_span_overwrite(&cached, 1);
+	f.second = 0x63;
+	f.succeed = true;
+	assert(zen_keyring_run_fsp(&vm, &identity, route, NULL, &operation, &f) == ZEN_KEYRING_OK);
+	stop_span_overwrite(2);
+	for(size_t i = 0; i < sizeof map->fsp_session; i++) assert(map->fsp_session[i] == 0x63);
+
+	const struct zen_keyring_kem_operation kem = {
+		.type = ZEN_KEYRING_KYBER, .run = create_kem_result
+	};
+	const unsigned int kem_route = map->bindings[ZEN_KEYRING_KYBER];
+	unsigned int result[2];
+	unsigned char mark[2] = {0x71, 0x72};
+	for(size_t i = 0; i < 2; i++)
+		assert(zen_keyring_run_kem(&vm, &identity, kem_route, &kem, &mark[i], &result[i]) == ZEN_KEYRING_OK);
+	struct zen_keyring_kem_ref ref = { .route = kem_route, .index = result[0], .type = ZEN_KEYRING_KYBER };
+	assert(zen_keyring_bind_kem(&vm, &identity, &ref, NULL, "kyber_secret") == ZEN_KEYRING_OK);
+	const struct overwrite_span retiring[] = {
+		{map->kem[result[0]].value, ZEN_KEM_SECRET_BYTES, mark[0]},
+		{map->kem[result[1]].value, ZEN_KEM_SECRET_BYTES, mark[1]},
+		{map->fsp_session, sizeof map->fsp_session, 0x63},
+	};
+	start_span_overwrite(retiring, 3);
+	assert(zen_keyring_retire_current(&vm, &identity, NULL, ZEN_KEYRING_TYPE_COUNT) == ZEN_KEYRING_OK);
+	stop_span_overwrite(6);
+	assert(!zen_keyring_store_matches(&vm, &identity));
+	assert(!map->fsp_session_ready);
+	for(size_t i = 0; i < 2; i++)
+		assert(!map->kem[result[i]].ready && !map->kem[result[i]].named);
+	for(size_t i = 0; i < 3; i++)
+		for(size_t j = 0; j < retiring[i].length; j++) assert(retiring[i].bytes[j] == 0x52 + 2 * i);
+
+	zen_keyring_request_cleanup(&vm);
+	zen_keyring_leave(&vm, ZEN_KEYRING_REQUEST, true);
+	zen_keyring_pool_release(&vm);
+	puts("keyring consumers: FSP failed replacement retained cache, successful replacement and KEM retirement used two passes");
+}
+
 static void check_release_order(int deny, int receipt) {
 	zenroom_t Z = { .sfpool_blocknum = 3, .sfpool_blocksize = ZEN_KEYRING_BLOCK_SIZE };
 	assert(zen_keyring_pool_setup(&Z));
@@ -333,8 +564,11 @@ int main(int argc, char **argv) {
 	assert(legacy.keyring_pool->free_count == 2 && !map_of(&legacy));
 	zen_keyring_pool_release(&legacy);
 	puts("L5.1 full store, owner isolation and small legacy geometry passed");
+	check_generation_binding();
+	check_aes_inverse_schedule();
 #if defined(__linux__) || defined(__EMSCRIPTEN__)
 	check_release_order(0, -1);
+	check_consumer_retirement();
 #endif
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
 	for(int fail = 1; fail <= 2; fail++) {

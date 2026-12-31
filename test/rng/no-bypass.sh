@@ -19,6 +19,7 @@ runtime_objects=(
     src/zen_qp.o
     src/zen_mayo.o
     src/zen_longfellow.o
+    src/zen_keyring_producers.o
 )
 
 match_lines() {
@@ -308,7 +309,14 @@ if [[ ${1:-} == --self-test ]]; then
     if [[ $(uname -s) == Linux ]]; then
         mkdir "$scratch/pool-owner"
         verify_sailfish_pin
-        ${CC:-cc} -I"$root/src" -c "$sailfish_owner.c" -o "$scratch/pool-owner/zen_keyring_pool.o"
+        local_milagro="$root/lib/milagro-crypto-c"
+        milagro_include="$local_milagro/build/include"
+        if [[ ! -r $milagro_include/amcl.h ]]; then
+            cmake -S "$local_milagro" -B "$scratch/milagro" -DAMCL_PREFIX=AMCL_
+            milagro_include="$scratch/milagro/include"
+        fi
+        ${CC:-cc} -I"$root/src" -I"$local_milagro/include" -I"$milagro_include" \
+            -c "$sailfish_owner.c" -o "$scratch/pool-owner/zen_keyring_pool.o"
         nm -u "$scratch/pool-owner/zen_keyring_pool.o" | match_lines '[[:space:]]getrandom$'
         audit_backend_relocations "$scratch/pool-owner"
         printf '#include <sys/random.h>\nvoid example(void) { unsigned char byte; (void)getrandom(&byte, 1, GRND_NONBLOCK); }\n' \

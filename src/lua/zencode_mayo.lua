@@ -29,8 +29,7 @@ ZEN:add_schema(
 
 -- generate the private key
 When("create mayo key",function()
-	initkeyring'mayo'
-	ACK.keyring.mayo = mayo.secgen()
+	createkey'mayo'
 end)
 
 -- generate the public key
@@ -42,10 +41,7 @@ When("create mayo public key",function()
 end)
 
 local function _pubkey_from_secret(sec)
-   local sk = have(sec)
-   initkeyring'mayo'
-   mayo.pubgen(sk)
-   ACK.keyring.mayo = sk
+   createkey('mayo', sec)
 end
 
 When("create mayo key with secret key ''",
@@ -57,7 +53,7 @@ When("create mayo key with secret ''",
 )
 
 When("create mayo public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('mayo', sec)
 	empty'mayo public key'
 	ACK.mayo_public_key = mayo.pubgen(sk)
 	new_codec('mayo public key')

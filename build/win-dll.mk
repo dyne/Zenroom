@@ -24,7 +24,7 @@ ldflags += -Wl,--exclude-symbols=zen_keyring_resolve_binding,--exclude-symbols=z
 ldflags += -Wl,--exclude-symbols=zen_guarded_pcall,--exclude-symbols=zen_keyring_prepare_export,--exclude-symbols=zen_keyring_send_output
 ldflags += -Wl,--exclude-symbols=zen_keyring_wire_name,--exclude-symbols=zen_keyring_wire_encoding,--exclude-symbols=zen_keyring_select_export_actor
 ldflags += -Wl,--exclude-symbols=zen_keyring_public_json,--exclude-symbols=zen_keyring_emit_value,--exclude-symbols=zen_keyring_emit_label,--exclude-symbols=zen_keyring_stdout_write
-ldflags += -Wl,--exclude-symbols=lua_sealuserdata,--exclude-symbols=lua_issealeduserdata,--exclude-symbols=lua_getsealedfield,--exclude-symbols=lua_mainthread
+ldflags += -Wl,--exclude-symbols=lua_zenheapguard,--exclude-symbols=lua_sealuserdata,--exclude-symbols=lua_issealeduserdata,--exclude-symbols=lua_getsealedfield,--exclude-symbols=lua_mainthread
 ldadd += -l:libm.a -l:libpthread.a -lssp -lbcrypt -Wl,--out-implib,libzenroom_dll.lib
 ldadd += -lstdc++
 

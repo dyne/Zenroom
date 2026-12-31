@@ -14,6 +14,14 @@ void PQCLEAN_DILITHIUM2_CLEAN_pack_sk(uint8_t sk[PQCLEAN_DILITHIUM2_CLEAN_CRYPTO
                                       const polyvecl *s1,
                                       const polyveck *s2);
 
+union dilithium_pack_workspace {
+    uint8_t bytes[8];
+    uint32_t words[8];
+};
+void PQCLEAN_DILITHIUM2_CLEAN_pack_sk_workspace(uint8_t sk[PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_SECRETKEYBYTES],
+        const uint8_t rho[SEEDBYTES], const uint8_t tr[SEEDBYTES], const uint8_t key[SEEDBYTES],
+        const polyveck *t0, const polyvecl *s1, const polyveck *s2, union dilithium_pack_workspace *work);
+
 void PQCLEAN_DILITHIUM2_CLEAN_pack_sig(uint8_t sig[PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_BYTES], const uint8_t c[SEEDBYTES], const polyvecl *z, const polyveck *h);
 
 void PQCLEAN_DILITHIUM2_CLEAN_unpack_pk(uint8_t rho[SEEDBYTES], polyveck *t1, const uint8_t pk[PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_PUBLICKEYBYTES]);

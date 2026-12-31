@@ -59,6 +59,15 @@ typedef chunk BIG_XXX[NLEN_XXX];     /**< Define type BIG as array of chunks */
 typedef chunk DBIG_XXX[DNLEN_XXX];   /**< Define type DBIG as array of chunks */
 #endif
 
+typedef struct
+{
+#ifdef dchunk
+    dchunk terms[NLEN_XXX];
+#else
+    chunk unused;
+#endif
+} BIG_XXX_product_workspace;
+
 /* BIG number prototypes */
 
 /**	@brief Tests for BIG equal to zero
@@ -119,6 +128,8 @@ extern void BIG_XXX_dcmove(BIG_XXX x,BIG_XXX y,int s);
 	@param x BIG number
  */
 extern void BIG_XXX_toBytes(char *a,BIG_XXX x);
+/** Serialize x directly to the destination, consuming x. */
+extern void BIG_XXX_toBytes_consume(char *a,BIG_XXX x);
 /**	@brief Convert to BIG number from byte array
  *
 	@param x BIG number
@@ -213,6 +224,7 @@ extern void BIG_XXX_one(BIG_XXX x);
 	@param x BIG number to be inverted
  */
 extern void BIG_XXX_invmod2m(BIG_XXX x);
+extern void BIG_XXX_invmod2m_workspace(BIG_XXX x,BIG_XXX work[4]);
 /**	@brief Set BIG to sum of two BIGs - output not normalised
  *
 	@param x BIG number, sum of other two
@@ -297,6 +309,7 @@ extern void BIG_XXX_pxmul(DBIG_XXX x,BIG_XXX y,int i);
 	@param z BIG number
  */
 extern void BIG_XXX_mul(DBIG_XXX x,BIG_XXX y,BIG_XXX z);
+extern void BIG_XXX_mul_workspace(DBIG_XXX x,BIG_XXX y,BIG_XXX z,BIG_XXX_product_workspace *work);
 /**	@brief Multiply BIG by another BIG resulting in another BIG - inputs normalised and output normalised
  *
 	Note that the product must fit into a BIG, and x must be distinct from y and z
@@ -414,6 +427,12 @@ extern int BIG_XXX_dcomp(DBIG_XXX x,DBIG_XXX y);
 	@return Number of bits in x
  */
 extern int BIG_XXX_nbits(BIG_XXX x);
+extern void BIG_XXX_mod_workspace(BIG_XXX value,BIG_XXX modulus,BIG_XXX work[2]);
+extern void BIG_XXX_modmul_workspace(BIG_XXX out,BIG_XXX a,BIG_XXX b,BIG_XXX modulus,
+                                      BIG_XXX work[4],DBIG_XXX reduce[3]);
+extern void BIG_XXX_invmodp_workspace(BIG_XXX out,BIG_XXX a,BIG_XXX modulus,BIG_XXX work[6]);
+
+extern int BIG_XXX_nbits_workspace(BIG_XXX x,BIG_XXX work);
 /**	@brief Calculate number of bits in a DBIG - output normalised
  *
 	@param x DBIG number
@@ -442,6 +461,8 @@ extern void BIG_XXX_sdiv(BIG_XXX x,BIG_XXX n);
 	@param n Modulus
  */
 extern void BIG_XXX_dmod(BIG_XXX x,DBIG_XXX y,BIG_XXX n);
+/** Reduce y using caller-owned arithmetic workspace. Consumes y. */
+extern void BIG_XXX_dmod_workspace(BIG_XXX x,DBIG_XXX y,BIG_XXX n,DBIG_XXX m,DBIG_XXX r);
 /**	@brief  x=y/n - output normalised
  *
 	Slow but rarely used. y is destroyed.
@@ -485,6 +506,8 @@ extern void BIG_XXX_random(BIG_XXX x,csprng *r);
 	@param r A pointer to a Cryptographically Secure Random Number Generator
  */
 extern void BIG_XXX_randomnum(BIG_XXX x,BIG_XXX n,csprng *r);
+/** Same sampling operation with caller-owned arithmetic workspace. */
+extern void BIG_XXX_randomnum_workspace(BIG_XXX x,BIG_XXX n,csprng *r,DBIG_XXX work[3]);
 /**	brief  return NAF (Non-Adjacent-Form) value as +/- 1, 3 or 5, inputs must be normalised
  *
 	Given x and 3*x extracts NAF value from given bit position, and returns number of bits processed, and number of trailing zeros detected if any

@@ -131,20 +131,6 @@ local function then_insert(dest, val, key)
    end
 end
 
-local function iterate_data(t)
-	local a = {}
-	for k,v in lua_pairs(t) do
-		if k ~= 'keyring' then
-			table.insert(a, n)
-		end
-	end
-	local i = 0      -- iterator variable
-	return function ()   -- iterator function
-	   i = i + 1
-	   return a[i], t[a[i]]
-	end
-end
-
 Then("nothing", function() return end) -- nop to terminate if
 
 Then("print string ''", function(k)
@@ -182,13 +168,7 @@ end)
 Then("print my '' as ''",function(k, s)
 	Iam()
 	local val = have(k) -- use array to check in depth
-	if k == 'keyring' or s == 'keyring' then
-	   OUT[k] = export_keyring(val)
-	   warn("DEPRECATED: Then print 'keyring' as '...'")
-	   warn("Please use: Then print keyring")
-	else
-	   then_insert( WHO, then_outcast( val, k, s), k)
-	end
+	then_insert( WHO, then_outcast( val, k, s), k)
 end)
 
 Then("print '' from ''",function(k, f)
@@ -230,15 +210,12 @@ Then("print my '' from ''",function(k, f)
 	OUT[WHO][k] = then_outcast( val, k, codec.encoding )[k]
 end)
 
-Then("print keyring",function()
-	local val = have'keyring'
-	OUT.keyring = ZEN.schemas['keyring'].export(val)
-end)
-Then("print my keyring",function()
-	Iam()
-	local val = have'keyring'
-	OUT[WHO] = { keyring = ZEN.schemas['keyring'].export(val) }
-end)
+local function guarded_output()
+	error('Protected output requires an authorized literal statement', 2)
+end
+
+Then("print keyring", guarded_output)
+Then("print my keyring", guarded_output)
 
 -- data
 -- data as
@@ -251,9 +228,7 @@ end)
 
 Then("print data",function()
 	for k, v in pairs(ACK) do
-	   if k ~= 'keyring' then
-	      OUT[k] = then_outcast(v, k)
-	   end
+	   OUT[k] = then_outcast(v, k)
 	end
 end
 )
@@ -261,9 +236,7 @@ end
 Then("print data as ''",function(e)
 	local fun
 	for k, v in pairs(ACK) do
-	   if k ~= 'keyring' then
-	      OUT[k] = then_outcast(v, k, e)
-	   end
+	   OUT[k] = then_outcast(v, k, e)
 	end
 end
 )
@@ -272,18 +245,14 @@ Then("print data from ''", function(src)
 	local obj = have(src)
 	local codec = CODEC[src]
 	for k,v in pairs(obj) do
-	   if k ~= 'keyring' then
-	      OUT[k] = then_outcast( v, k, codec.encoding)
-	   end
+	   OUT[k] = then_outcast( v, k, codec.encoding)
 	end
 end)
 
 Then("print data from '' as ''", function(src, e)
 	local obj = have(src)
 	for k,v in pairs(obj) do
-	   if k ~= 'keyring' then
-	      OUT[k] = then_outcast( v, k, e )
-	   end
+	   OUT[k] = then_outcast( v, k, e )
 	end
 end)
 
@@ -291,18 +260,14 @@ Then("print my data",function()
 	Iam() -- sanity checks
 	OUT[WHO] = { }
 	for k, v in pairs(ACK) do
-	   if k ~= 'keyring' then
-	      OUT[WHO][k] = then_outcast( v, k )
-	   end
+	   OUT[WHO][k] = then_outcast( v, k )
 	end
 end)
 Then("print my data as ''",function(e)
 	Iam() -- sanity checks
 	OUT[WHO] = { }
 	for k, v in pairs(ACK) do
-	   if k ~= 'keyring' then
-	      OUT[WHO][k] = then_outcast( v, k, e )
-	   end
+	   OUT[WHO][k] = then_outcast( v, k, e )
 	end
 end
 )
@@ -313,9 +278,7 @@ Then("print my data from ''",function(src)
 	local obj = have(src)
 	local codec = CODEC[src]
 	for k, v in pairs(obj) do
-	   if k ~= 'keyring' then
-	      OUT[WHO][k] = then_outcast( v, k, codec.encoding )
-	   end
+	   OUT[WHO][k] = then_outcast( v, k, codec.encoding )
 	end
 end
 )
@@ -325,9 +288,7 @@ Then("print my data from '' as ''",function(src, e)
 	local obj = have(src)
 	local codec = CODEC[src]
 	for k, v in pairs(obj) do
-	   if k ~= 'keyring' then
-	      OUT[WHO][k] = then_outcast( v, k, codec.encoding )
-	   end
+	   OUT[WHO][k] = then_outcast( v, k, codec.encoding )
 	end
 end
 )
@@ -335,9 +296,7 @@ end
 Then("print object named by ''", function(name)
 	local real_name = have(name):string()
 	local val = have(real_name)
-	if real_name ~= 'keyring' then
-	   OUT[real_name] = then_outcast( val, real_name )
-	end
+	OUT[real_name] = then_outcast(val, real_name)
 end)
 
 Then("encode dictionary path '' as ''", function(path, enc)

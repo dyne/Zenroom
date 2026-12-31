@@ -1,9 +1,16 @@
 // Run with Node and the path to the Emscripten build's zenroom.js.
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
+const { readFileSync } = require('node:fs')
 const path = require('node:path')
 
-const factory = require(path.resolve(process.argv[2]))
+const modulePath = path.resolve(process.argv[2])
+const bundled = /base64Decode\("([A-Za-z0-9+/=]+)"\)/.exec(readFileSync(modulePath, 'utf8'))
+assert.ok(bundled, 'Expected a single-file embedded WASM module')
+const embedded = Buffer.from(bundled[1], 'base64').toString('latin1')
+assert.ok(embedded.includes('function ZEN:keyring_input_plan()'))
+assert.doesNotMatch(embedded, /\b(?:IN|ACK|OUT|CACHE|CODEC)\s*(?:\.\s*keyring\b|\[\s*['"]keyring['"])|\b(?:rawget|rawset)\s*\(\s*(?:IN|ACK|OUT|CACHE|CODEC)\s*,\s*['"]keyring['"]/)
+const factory = require(modulePath)
 const realFill = crypto.randomFillSync
 const seed = Buffer.from(Array.from({ length: 64 }, (_, i) => i)).toString('hex')
 const conf = `rngseed=hex:${seed},MEMBLOCKNUM = 02, memblocksize = 64 ,verbose=0`
@@ -87,6 +94,38 @@ async function main () {
   assert.deepEqual(calls.map(call => call.size), [1, 140, 140])
   assert.equal(calls[1].offset, calls[2].offset)
   console.log('Node keyring pool: aborted request wiped its arena')
+
+  const guarded = "Scenario ecdh\nGiven I have a 'keyring'\nWhen I create the ecdh public key\n"
+  const keys = '{"keyring":{"ecdh":"QUJD"}}'
+  const contract = (script, settings = "verbose=0", input = keys) => {
+    stdout.length = 0
+    stderr.length = 0
+    return vm.ccall('zencode_exec', 'number',
+      ['string', 'string', 'string', 'number', 'number', 'number'],
+      [script, settings, input, 0, 0, 0])
+  }
+  assert.equal(contract(guarded + "Then print 'keyring'"), 0)
+  assert.deepEqual(JSON.parse(stdout.join('')), JSON.parse(keys))
+  assert.equal(contract(guarded + "Then print data"), 0)
+  assert.ok(JSON.parse(stdout.join('')).ecdh_public_key)
+  assert.ok(!stdout.join('').includes('QUJD'))
+  assert.notEqual(contract(guarded + "Then print 'keyring'", "verbose=0,keyringexport=off"), 0)
+  assert.equal(stdout.length, 0)
+  assert.ok(!stderr.join('').includes('QUJD'))
+  assert.notEqual(contract(guarded + "Then print 'keyring'", "verbose=0",
+    '{"keyring":{"ecdh":"QUJD","ecdh":"REVG"}}'), 0)
+  assert.equal(stdout.length, 0)
+  assert.ok(!stderr.join('').includes('QUJD'))
+  stdout.length = 0
+  stderr.length = 0
+  assert.equal(vm.ccall('zencode_valid_input', 'number',
+    ['string', 'string', 'string', 'number', 'number'],
+    ["Given I have a 'keyring'", "verbose=0", keys, 0, 0]), 0)
+  assert.equal(JSON.parse(stdout.join('')).CODEC.keyring.encoding, 'complex')
+  assert.ok(!(stdout.join('') + stderr.join('')).includes('QUJD'))
+  assert.equal(execute(conf, "local alias = ACK; rawset(alias, 'keyring', 42); " +
+    "assert(alias.keyring == 42); rawset(alias, 'keyring', nil)"), 0)
+  console.log('Node Zencode cutover: protected ingress, output, generic print and host denial passed')
 
   calls.length = 0
   stdout.length = 0

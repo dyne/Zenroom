@@ -41,8 +41,7 @@ ZEN:add_schema(
 
 -- generate the private key
 When('create es256 key',function()
-	initkeyring'es256'
-	ACK.keyring.es256 = ES256.keygen()
+	createkey'es256'
 end)
 
 -- generate the public key
@@ -55,10 +54,7 @@ When('create es256 public key',function()
 end)
 
 local function _pubkey_from_secret(sec)
-   local sk = have(sec)
-   initkeyring'es256'
-   ES256.pubgen(sk)
-   ACK.keyring.es256 = sk
+   createkey('es256', sec)
 end
 
 When("create es256 key with secret key ''",
@@ -70,7 +66,7 @@ When("create es256 key with secret ''",
 )
 
 When("create es256 public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('es256', sec)
 	empty'es256 public key'
 	ACK.es256_public_key = ES256.pubgen(sk)
 	new_codec('es256 public key', { zentype = 'e',

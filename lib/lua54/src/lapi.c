@@ -472,13 +472,11 @@ LUA_API lua_State *lua_tothread (lua_State *L, int idx) {
 ** a 'size_t'. (As the returned pointer is only informative, this
 ** conversion should not be a problem.)
 */
-/* Zenroom uses the spare metatable flag between the fast-TM cache and
-** the array-size flag. A sealed userdata's metatable must stay private. */
-#define SEALED_UDATA_MT (1u << 6)
-
-static int sealeduserdata (const TValue *o) {
-  return ttisfulluserdata(o) && uvalue(o)->metatable != NULL &&
-         (uvalue(o)->metatable->flags & SEALED_UDATA_MT) != 0;
+void lua_zenheapguard (lua_State *L, int enable) {
+  lua_lock(L);
+  if (enable) luaH_zenheapstart(L);
+  else G(L)->zenheapglobals = NULL;
+  lua_unlock(L);
 }
 
 int lua_issealeduserdata (lua_State *L, int idx) {
@@ -787,6 +785,7 @@ LUA_API int lua_rawget (lua_State *L, int idx) {
   lua_lock(L);
   api_checknelems(L, 1);
   t = gettable(L, idx);
+  luaH_zenheapread(L, t, s2v(L->top.p - 1));
   val = luaH_get(t, s2v(L->top.p - 1));
   L->top.p--;  /* remove key */
   return finishrawget(L, val);
@@ -950,6 +949,7 @@ static void aux_rawset (lua_State *L, int idx, TValue *key, int n) {
   lua_lock(L);
   api_checknelems(L, n);
   t = gettable(L, idx);
+  luaH_zenheapwrite(L, t, key, s2v(L->top.p - 1));
   luaH_set(L, t, key, s2v(L->top.p - 1));
   invalidateTMcache(t);
   luaC_barrierback(L, obj2gco(t), s2v(L->top.p - 1));
@@ -975,6 +975,7 @@ LUA_API void lua_rawseti (lua_State *L, int idx, lua_Integer n) {
   lua_lock(L);
   api_checknelems(L, 1);
   t = gettable(L, idx);
+  luaH_zenheapwrite(L, t, NULL, s2v(L->top.p - 1));
   luaH_setint(L, t, n, s2v(L->top.p - 1));
   luaC_barrierback(L, obj2gco(t), s2v(L->top.p - 1));
   L->top.p--;
@@ -1001,6 +1002,7 @@ LUA_API int lua_setmetatable (lua_State *L, int objindex) {
   }
   switch (ttype(obj)) {
     case LUA_TTABLE: {
+      if (mt && zenheapmarked(L, hvalue(obj))) luaH_zenheapattach(L, mt);
       hvalue(obj)->metatable = mt;
       if (mt) {
         luaC_objbarrier(L, gcvalue(obj), mt);
@@ -1313,6 +1315,7 @@ LUA_API int lua_next (lua_State *L, int idx) {
   lua_lock(L);
   api_checknelems(L, 1);
   t = gettable(L, idx);
+  luaH_zenheapread(L, t, s2v(L->top.p - 1));
   more = luaH_next(L, t, L->top.p - 1);
   if (more) {
     api_incr_top(L);

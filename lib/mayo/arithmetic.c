@@ -37,9 +37,10 @@ void m_upper(const mayo_params_t* p, const uint64_t *in, uint64_t *out, int size
 // - y is a vector with m elements
 // - r and x are k*o bytes long
 // return: 1 on success, 0 on failure
-int sample_solution(const mayo_params_t *p, unsigned char *A,
+int sample_solution_workspace(const mayo_params_t *p, unsigned char *A,
 						   const unsigned char *y, const unsigned char *r,
-						   unsigned char *x, int k, int o, int m, int A_cols) {
+						   unsigned char *x, int k, int o, int m, int A_cols,
+				   struct mayo_sample_workspace *work) {
 	#ifdef MAYO_VARIANT
 	(void) p;
 	#endif
@@ -53,7 +54,7 @@ int sample_solution(const mayo_params_t *p, unsigned char *A,
 	}
 
 	// compute Ar;
-	unsigned char Ar[M_MAX];
+	unsigned char *Ar = work->Ar;
 	for (int i = 0; i < m; i++) {
 		A[k * o + i * (k * o + 1)] = 0; // clear last col of A
 	}
@@ -64,7 +65,7 @@ int sample_solution(const mayo_params_t *p, unsigned char *A,
 		A[k * o + i * (k * o + 1)] = sub_f(y[i], Ar[i]);
 	}
 
-	EF(A, m, k * o + 1);
+	EF(A, m, k * o + 1, work);
 
 	// check if last row of A (excluding the last entry of y) is zero
 	unsigned char full_rank = 0;
@@ -122,6 +123,13 @@ int sample_solution(const mayo_params_t *p, unsigned char *A,
 	}
 	return 1;
 }
+
+int sample_solution(const mayo_params_t *p, unsigned char *A, const unsigned char *y,
+		    const unsigned char *r, unsigned char *x, int k, int o, int m, int A_cols) {
+	alignas(32) struct mayo_sample_workspace work;
+	return sample_solution_workspace(p, A, y, r, x, k, o, m, A_cols, &work);
+}
+
 
 volatile uint32_t uint32_t_blocker = 0;
 volatile uint64_t uint64_t_blocker = 0;

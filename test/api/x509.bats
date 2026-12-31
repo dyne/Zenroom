@@ -20,8 +20,8 @@ save() {
 
 @test "X509 AMCL LIB :: Compile test" {
     AMCL="${R}/lib/milagro-crypto-c/build/lib"
-    LDADD="${AMCL}/libamcl_core.a ${AMCL}/libamcl_x509.a"
-    LDADD="$LDADD ${AMCL}/libamcl_rsa_2048.a ${AMCL}/libamcl_rsa_4096.a"
+    LDADD="${AMCL}/libamcl_x509.a ${AMCL}/libamcl_rsa_2048.a ${AMCL}/libamcl_rsa_4096.a"
+    LDADD="$LDADD ${AMCL}/libamcl_core.a"
     CFLAGS="$CFLAGS -I$R/src -I$R/lib/milagro-crypto-c/include"
     CFLAGS="$CFLAGS -I$R/lib/milagro-crypto-c/build/include"
     # CFLAGS="$CFLAGS -fsanitize=address -fsanitize=undefined -fsanitize=float-divide-by-zero -fsanitize=float-cast-overflow -fsanitize=leak"

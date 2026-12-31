@@ -203,8 +203,7 @@ ZEN:add_schema(
 })
 
 When("create ethereum key", function()
-	initkeyring'ethereum'
-	ACK.keyring.ethereum = ECDH.keygen().private
+	createkey'ethereum'
 end)
 
 When("create ethereum address", function()
@@ -338,16 +337,10 @@ function(pubkey)
 end)
 
 When("create ethereum key with secret key ''",function(sec)
-	local sk = have(sec)
-	initkeyring'ethereum'
-	ECDH.pubgen(sk)
-	ACK.keyring.ethereum = sk
+	createkey('ethereum', sec)
 end)
 When("create ethereum key with secret ''",function(sec)
-	local sk = have(sec)
-	initkeyring'ethereum'
-	ECDH.pubgen(sk)
-	ACK.keyring.ethereum = sk
+	createkey('ethereum', sec)
 end)
 
 When("use ethereum transaction to transfer '' erc20 tokens to ''",

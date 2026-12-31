@@ -3,6 +3,7 @@
 #ifndef GENERIC_ARITHMETIC_H
 #define GENERIC_ARITHMETIC_H
 
+#include <string.h>
 #include <simple_arithmetic.h>
 
 #ifdef ENABLE_PARAMS_DYNAMIC
@@ -241,7 +242,7 @@ void P1P1t_times_O(const mayo_params_t* p, const uint64_t* P1, const unsigned ch
 
 
 static inline
-void compute_M_and_VPV(const mayo_params_t* p, const unsigned char* Vdec, const uint64_t *L, const uint64_t *P1, uint64_t *VL, uint64_t *VP1V){
+void compute_M_and_VPV_workspace(const mayo_params_t* p, const unsigned char* Vdec, const uint64_t *L, const uint64_t *P1, uint64_t *VL, uint64_t *VP1V, uint64_t *Pv){
 
 	const int param_k = PARAM_k(p);
 	const int param_v = PARAM_v(p);
@@ -251,7 +252,7 @@ void compute_M_and_VPV(const mayo_params_t* p, const unsigned char* Vdec, const 
 	mul_add_mat_x_m_mat(PARAM_m_vec_limbs(p), Vdec, L, VL, param_k, param_v, param_o);
 
 	//VP1V
-	uint64_t Pv[V_MAX * K_MAX * M_VEC_LIMBS_MAX] = {0};
+	memset(Pv, 0, V_MAX * K_MAX * M_VEC_LIMBS_MAX * sizeof(*Pv));
 	P1_times_Vt(p, P1, Vdec, Pv);
 	mul_add_mat_x_m_mat(PARAM_m_vec_limbs(p), Vdec, Pv, VP1V, param_k, param_v, param_k);
 }

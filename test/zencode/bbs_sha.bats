@@ -38,18 +38,8 @@ EOF
     save_output bob_pubkey_sha.json
 }
 
-@test "check that secret key doesn't change on pubkey generation" {
-    cat << EOF | zexe keygen_immutable_sha.zen
-Scenario bbs
-Given I am known as 'Carl'
-When I create the bbs key
-and I copy the 'bbs' from 'keyring' to 'bbs before'
-and I create the bbs public key
-and I copy the 'bbs' from 'keyring' to 'bbs after'
-and I verify 'bbs before' is equal to 'bbs after'
-Then print 'bbs before' as 'hex'
-and print 'bbs after' as 'hex'
-EOF
+@test "public key generation preserves the guarded slot" {
+    assert_guarded_key_immutable bbs "bbs" keygen_immutable_sha.zen
 }
 
 @test "Generate pk from given sk" {

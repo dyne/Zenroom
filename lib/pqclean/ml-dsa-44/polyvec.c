@@ -110,18 +110,21 @@ void polyvecl_pointwise_poly_montgomery(polyvecl *r, const poly *a, const polyve
 *              - const polyvecl *u: pointer to first input vector
 *              - const polyvecl *v: pointer to second input vector
 **************************************************/
-void polyvecl_pointwise_acc_montgomery(poly *w,
-                                       const polyvecl *u,
-                                       const polyvecl *v)
+void polyvecl_pointwise_acc_workspace(poly *w, const polyvecl *u, const polyvecl *v, poly *t)
 {
   unsigned int i;
-  poly t;
 
   poly_pointwise_montgomery(w, &u->vec[0], &v->vec[0]);
   for(i = 1; i < L; ++i) {
-    poly_pointwise_montgomery(&t, &u->vec[i], &v->vec[i]);
-    poly_add(w, w, &t);
+    poly_pointwise_montgomery(t, &u->vec[i], &v->vec[i]);
+    poly_add(w, w, t);
   }
+}
+
+void polyvecl_pointwise_acc_montgomery(poly *w, const polyvecl *u, const polyvecl *v)
+{
+  poly t;
+  polyvecl_pointwise_acc_workspace(w, u, v, &t);
 }
 
 /*************************************************

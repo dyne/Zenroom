@@ -193,6 +193,7 @@ unset(SC)
 unset(RSL)
 
 add_library(amcl_core
+  src/operation_scratch.c
   src/hash.c
   src/rand.c
   src/randapi.c

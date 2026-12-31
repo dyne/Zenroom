@@ -62,13 +62,13 @@ void unpack_pk(uint8_t rho[SEEDBYTES],
 *              - const polyvecl *s1: pointer to vector s1
 *              - const polyveck *s2: pointer to vector s2
 **************************************************/
-void pack_sk(uint8_t sk[CRYPTO_SECRETKEYBYTES],
+void pack_sk_workspace(uint8_t sk[CRYPTO_SECRETKEYBYTES],
              const uint8_t rho[SEEDBYTES],
              const uint8_t tr[TRBYTES],
              const uint8_t key[SEEDBYTES],
              const polyveck *t0,
              const polyvecl *s1,
-             const polyveck *s2)
+             const polyveck *s2, union mldsa_pack_workspace *work)
 {
   unsigned int i;
 
@@ -85,15 +85,23 @@ void pack_sk(uint8_t sk[CRYPTO_SECRETKEYBYTES],
   sk += TRBYTES;
 
   for(i = 0; i < L; ++i)
-    polyeta_pack(sk + i*POLYETA_PACKEDBYTES, &s1->vec[i]);
+    polyeta_pack_workspace(sk + i*POLYETA_PACKEDBYTES, &s1->vec[i], work->bytes);
   sk += L*POLYETA_PACKEDBYTES;
 
   for(i = 0; i < K; ++i)
-    polyeta_pack(sk + i*POLYETA_PACKEDBYTES, &s2->vec[i]);
+    polyeta_pack_workspace(sk + i*POLYETA_PACKEDBYTES, &s2->vec[i], work->bytes);
   sk += K*POLYETA_PACKEDBYTES;
 
   for(i = 0; i < K; ++i)
-    polyt0_pack(sk + i*POLYT0_PACKEDBYTES, &t0->vec[i]);
+    polyt0_pack_workspace(sk + i*POLYT0_PACKEDBYTES, &t0->vec[i], work->words);
+}
+
+void pack_sk(uint8_t sk[CRYPTO_SECRETKEYBYTES], const uint8_t rho[SEEDBYTES],
+        const uint8_t tr[TRBYTES], const uint8_t key[SEEDBYTES], const polyveck *t0,
+        const polyvecl *s1, const polyveck *s2)
+{
+  union mldsa_pack_workspace work;
+  pack_sk_workspace(sk, rho, tr, key, t0, s1, s2, &work);
 }
 
 /*************************************************

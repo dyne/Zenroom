@@ -442,24 +442,40 @@ static unsigned int rej_eta(int32_t *a,
 *              - uint16_t nonce: 2-byte nonce
 **************************************************/
 #define POLY_UNIFORM_ETA_NBLOCKS ((136 + STREAM256_BLOCKBYTES - 1)/STREAM256_BLOCKBYTES)
-void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_eta(poly *a,
-        const uint8_t seed[CRHBYTES],
-        uint16_t nonce) {
+static void poly_sample_eta(poly *a, uint8_t *buf, stream256_state *state) {
     unsigned int ctr;
     unsigned int buflen = POLY_UNIFORM_ETA_NBLOCKS * STREAM256_BLOCKBYTES;
-    uint8_t buf[POLY_UNIFORM_ETA_NBLOCKS * STREAM256_BLOCKBYTES];
-    stream256_state state;
-
-    stream256_init(&state, seed, nonce);
-    stream256_squeezeblocks(buf, POLY_UNIFORM_ETA_NBLOCKS, &state);
+    stream256_squeezeblocks(buf, POLY_UNIFORM_ETA_NBLOCKS, state);
 
     ctr = rej_eta(a->coeffs, N, buf, buflen);
 
     while (ctr < N) {
-        stream256_squeezeblocks(buf, 1, &state);
+        stream256_squeezeblocks(buf, 1, state);
         ctr += rej_eta(a->coeffs + ctr, N - ctr, buf, STREAM256_BLOCKBYTES);
     }
+}
+
+void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_eta(poly *a, const uint8_t seed[CRHBYTES],
+        uint16_t nonce) {
+    uint8_t buf[POLY_UNIFORM_ETA_NBLOCKS * STREAM256_BLOCKBYTES];
+    stream256_state state;
+    stream256_init(&state, seed, nonce);
+    poly_sample_eta(a, buf, &state);
     stream256_release(&state);
+}
+
+void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_eta_workspace(poly *a, const uint8_t seed[CRHBYTES],
+        uint16_t nonce, uint8_t buffer[PQCLEAN_DILITHIUM2_ETA_BUFFER],
+        uint64_t workspace[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]) {
+    _Static_assert(PQCLEAN_DILITHIUM2_ETA_BUFFER >= POLY_UNIFORM_ETA_NBLOCKS * STREAM256_BLOCKBYTES,
+                   "Dilithium eta workspace must hold all initial blocks");
+    const uint8_t suffix[2] = { (uint8_t)nonce, (uint8_t)(nonce >> 8) };
+    stream256_state state = { .ctx = workspace };
+    shake256_inc_ctx_reset(&state);
+    shake256_inc_absorb(&state, seed, CRHBYTES);
+    shake256_inc_absorb(&state, suffix, sizeof(suffix));
+    shake256_inc_finalize(&state);
+    poly_sample_eta(a, buffer, &state);
 }
 
 /*************************************************
@@ -474,6 +490,18 @@ void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_eta(poly *a,
 *              - uint16_t nonce: 16-bit nonce
 **************************************************/
 #define POLY_UNIFORM_GAMMA1_NBLOCKS ((POLYZ_PACKEDBYTES + STREAM256_BLOCKBYTES - 1)/STREAM256_BLOCKBYTES)
+void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_gamma1_workspace(poly *a, const uint8_t seed[CRHBYTES], uint16_t nonce,
+        uint8_t buf[POLYZ_PACKEDBYTES], uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]) {
+    const uint8_t encoded_nonce[2] = {(uint8_t)nonce, (uint8_t)(nonce >> 8)};
+    shake256incctx state = { .ctx = sponge };
+    shake256_inc_ctx_reset(&state);
+    shake256_inc_absorb(&state, seed, CRHBYTES);
+    shake256_inc_absorb(&state, encoded_nonce, sizeof encoded_nonce);
+    shake256_inc_finalize(&state);
+    shake256_inc_squeeze(buf, POLYZ_PACKEDBYTES, &state);
+    PQCLEAN_DILITHIUM2_CLEAN_polyz_unpack(a, buf);
+}
+
 void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_gamma1(poly *a,
         const uint8_t seed[CRHBYTES],
         uint16_t nonce) {
@@ -542,9 +570,8 @@ void PQCLEAN_DILITHIUM2_CLEAN_poly_challenge(poly *c, const uint8_t seed[SEEDBYT
 *                            POLYETA_PACKEDBYTES bytes
 *              - const poly *a: pointer to input polynomial
 **************************************************/
-void PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack(uint8_t *r, const poly *a) {
+void PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack_workspace(uint8_t *r, const poly *a, uint8_t t[8]) {
     unsigned int i;
-    uint8_t t[8];
     DBENCH_START();
 
     for (i = 0; i < N / 8; ++i) {
@@ -563,6 +590,11 @@ void PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack(uint8_t *r, const poly *a) {
     }
 
     DBENCH_STOP(*tpack);
+}
+
+void PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack(uint8_t *r, const poly *a) {
+    uint8_t t[8];
+    PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack_workspace(r, a, t);
 }
 
 /*************************************************
@@ -657,9 +689,8 @@ void PQCLEAN_DILITHIUM2_CLEAN_polyt1_unpack(poly *r, const uint8_t *a) {
 *                            POLYT0_PACKEDBYTES bytes
 *              - const poly *a: pointer to input polynomial
 **************************************************/
-void PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack(uint8_t *r, const poly *a) {
+void PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack_workspace(uint8_t *r, const poly *a, uint32_t t[8]) {
     unsigned int i;
-    uint32_t t[8];
     DBENCH_START();
 
     for (i = 0; i < N / 8; ++i) {
@@ -695,6 +726,11 @@ void PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack(uint8_t *r, const poly *a) {
     }
 
     DBENCH_STOP(*tpack);
+}
+
+void PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack(uint8_t *r, const poly *a) {
+    uint32_t t[8];
+    PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack_workspace(r, a, t);
 }
 
 /*************************************************

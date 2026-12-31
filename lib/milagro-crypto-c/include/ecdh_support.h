@@ -40,6 +40,23 @@
 	@param w output
 	@param pad padding
  */
+typedef struct
+{
+    union { hash256 sha256; hash512 sha512; } state;
+    char digest[64];
+} AMCL_(hash_workspace);
+
+typedef struct
+{
+    AMCL_(hash_workspace) hash;
+    char digest[128], pad[128];
+} AMCL_(hmac_workspace);
+
+extern void AMCL_(ehashit_workspace)(int sha,octet *p,int n,octet *x,octet *w,int pad,
+                                     AMCL_(hash_workspace) *work);
+extern int AMCL_(HMAC_WORKSPACE)(int sha,octet *m,octet *k,int len,octet *tag,
+                                AMCL_(hmac_workspace) *work);
+
 extern void ehashit(int sha,octet *p,int n,octet *x,octet *w,int pad);
 
 /**	@brief hash an octet into another octet

@@ -39,6 +39,9 @@
 #include <zenroom.h>
 #include <zen_hash.h>
 #include <zen_ecdh.h>
+#include <zen_keyring_guard.h>
+#include <zen_keyring_rng.h>
+#include <ecdh_SECP256K1.h>
 #include <zen_big_factory.h>
 
 // #include <ecp_SECP256K1.h>
@@ -48,6 +51,231 @@
 extern void ecdh_init(lua_State *L, ecdh *e);
 
 ecdh ECDH;
+
+enum ecdh_guarded_mode {
+	ECDH_GUARDED_PUBLIC, ECDH_GUARDED_SEAL, ECDH_GUARDED_OPEN, ECDH_GUARDED_RANDOM_SIGN, ECDH_GUARDED_DETERMINISTIC_SIGN
+};
+
+struct ecdh_guarded_operation {
+	zenroom_t *vm;
+	enum ecdh_guarded_mode mode;
+	const octet *input, *message, *iv, *header, *tag;
+	octet *first, *second;
+	int sha, parity;
+	bool hashed, auth_failed;
+};
+
+static bool ecdh_guarded_random_sign(struct ecdh_guarded_operation *args,
+				     ECP_SECP256K1_private_workspace *work, const octet *hash) {
+	BIG_256_28_fromBytesLen(work->hash, hash->val, hash->len > MODBYTES_256_28 ? MODBYTES_256_28 : hash->len);
+	ECP_SECP256K1_generator(&work->generator);
+	do {
+		if(!zen_rng_secp_scalar(args->vm, work->nonce, work->order, work->reduce) ||
+		   !zen_rng_secp_scalar(args->vm, work->mask, work->order, work->reduce)) return false;
+#ifdef AES_S
+		BIG_256_28_mod2m(work->nonce, 2 * AES_S);
+#endif
+		BIG_256_28_zero(work->s);
+		if(BIG_256_28_iszilch(work->nonce) || BIG_256_28_iszilch(work->mask)) continue;
+		ECP_SECP256K1_copy(&work->point, &work->generator);
+		ECP_SECP256K1_mul_using(&work->point, work->nonce, &work->mul);
+		ECP_SECP256K1_get(work->x, work->y, &work->point);
+		BIG_256_28_copy(work->r, work->x);
+		BIG_256_28_mod_workspace(work->r, work->order, work->arithmetic);
+		if(BIG_256_28_iszilch(work->r)) continue;
+		BIG_256_28_modmul_workspace(work->nonce, work->nonce, work->mask, work->order,
+					    work->arithmetic, work->reduce);
+		BIG_256_28_invmodp_workspace(work->nonce, work->nonce, work->order, work->arithmetic);
+		BIG_256_28_modmul_workspace(work->s, work->secret, work->r, work->order,
+					    work->arithmetic, work->reduce);
+		BIG_256_28_add(work->s, work->hash, work->s);
+		BIG_256_28_modmul_workspace(work->s, work->s, work->mask, work->order,
+					    work->arithmetic, work->reduce);
+		BIG_256_28_modmul_workspace(work->s, work->nonce, work->s, work->order,
+					    work->arithmetic, work->reduce);
+	} while(BIG_256_28_iszilch(work->s));
+	args->parity = BIG_256_28_parity(work->y);
+	args->first->len = args->second->len = MODBYTES_256_28;
+	BIG_256_28_toBytes_consume(args->first->val, work->r);
+	BIG_256_28_toBytes_consume(args->second->val, work->s);
+	return true;
+}
+
+struct ecdh_guarded_workspace {
+	ECP_SECP256K1_private_workspace curve;
+	gcm cipher;
+	char session[SHA256], tag[16];
+};
+
+static bool ecdh_guarded_cipher(struct ecdh_guarded_operation *args,
+				struct ecdh_guarded_workspace *work, const octet *key) {
+	const bool decrypt = args->mode == ECDH_GUARDED_OPEN;
+	GCM_init(&work->cipher, key->len, key->val, args->iv->len, args->iv->val);
+	if(args->header && !GCM_add_header(&work->cipher, args->header->val, args->header->len)) return false;
+	if(decrypt) {
+		/* Authenticate the ciphertext before creating plaintext anywhere. */
+		if(!AMCL_(GCM_AUTH_CIPHERTEXT)(&work->cipher, args->message->val, args->message->len)) return false;
+		GCM_finish(&work->cipher, work->tag);
+		octet expected = *args->tag;
+		octet calculated = { .len = sizeof work->tag, .max = sizeof work->tag, .val = work->tag };
+		if(!OCT_ncomp(&calculated, &expected, sizeof work->tag)) {
+			args->auth_failed = true;
+			return false;
+		}
+		GCM_init(&work->cipher, key->len, key->val, args->iv->len, args->iv->val);
+		if(args->header && !GCM_add_header(&work->cipher, args->header->val, args->header->len)) return false;
+		return GCM_add_cipher(&work->cipher, args->first->val, args->message->val, args->message->len);
+	}
+	if(!GCM_add_plain(&work->cipher, args->first->val, args->message->val, args->message->len)) return false;
+	GCM_finish(&work->cipher, args->second->val);
+	return true;
+}
+
+static bool ecdh_guarded_run(void *context, const unsigned char *key, size_t length,
+			     const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	struct ecdh_guarded_operation *args = context;
+	const size_t alignment = _Alignof(struct ecdh_guarded_workspace);
+	struct ecdh_guarded_workspace *workspace = (struct ecdh_guarded_workspace *)
+		(((uintptr_t)scratch + alignment - 1) & ~(uintptr_t)(alignment - 1));
+	ECP_SECP256K1_private_workspace *work = &workspace->curve;
+	(void)second;
+	if(!length || length > MODBYTES_256_28 || second_len || ECDH.fieldsize != MODBYTES_256_28)
+		return false;
+	octet secret = { .len = (int)length, .max = (int)length, .val = (char *)key };
+	BIG_256_28_fromBytesLen(work->secret, secret.val, secret.len);
+	BIG_256_28_rcopy(work->order, CURVE_Order_SECP256K1);
+	BIG_256_28_mod_workspace(work->secret, work->order, work->arithmetic);
+	if(BIG_256_28_iszilch(work->secret)) return false;
+	if(args->mode == ECDH_GUARDED_PUBLIC) {
+#ifdef AES_S
+		BIG_256_28_mod2m(work->secret, 2 * AES_S);
+#endif
+		ECP_SECP256K1_generator(&work->point);
+		ECP_SECP256K1_mul_using(&work->point, work->secret, &work->mul);
+		ECP_SECP256K1_toOctet(args->first, &work->point, false);
+		return true;
+	}
+	if(args->mode == ECDH_GUARDED_SEAL || args->mode == ECDH_GUARDED_OPEN) {
+		octet peer = *args->input;
+		if(ECP_SECP256K1_PUBLIC_KEY_VALIDATE(&peer) || !ECP_SECP256K1_fromOctet(&work->point, &peer))
+			return false;
+		ECP_SECP256K1_mul_using(&work->point, work->secret, &work->mul);
+		if(ECP_SECP256K1_isinf(&work->point)) return false;
+		ECP_SECP256K1_get(work->x, work->x, &work->point);
+		octet shared = { .len = MODBYTES_256_28, .max = sizeof(work->secret_octets),
+				 .val = work->secret_octets };
+		BIG_256_28_toBytes_consume(shared.val, work->x);
+		octet session = { .max = sizeof workspace->session, .val = workspace->session };
+		AMCL_(ehashit_workspace)(SHA256, &shared, 1, NULL, &session, 0, &work->hmac.hash);
+		return ecdh_guarded_cipher(args, workspace, &session);
+	}
+	octet digest = { .max = sizeof(work->digest), .val = work->digest };
+	octet input = *args->input;
+	if(args->hashed) digest = input;
+	else AMCL_(ehashit_workspace)(args->sha, &input, -1, NULL, &digest, args->sha, &work->hmac.hash);
+	if(args->mode == ECDH_GUARDED_DETERMINISTIC_SIGN)
+		return ECP_SECP256K1_SP_DSA_DET_USING(args->sha, &secret, &digest, args->first, args->second,
+						   &args->parity, work) == 0;
+	return ecdh_guarded_random_sign(args, work, &digest);
+}
+
+static enum zen_keyring_result ecdh_guarded_use(lua_State *L, int index,
+					       struct ecdh_guarded_operation *args) {
+	unsigned int types = 1U << ZEN_KEYRING_ECDH;
+	if(args->mode == ECDH_GUARDED_PUBLIC || args->hashed)
+		types |= (1U << ZEN_KEYRING_ETHEREUM) | (1U << ZEN_KEYRING_BITCOIN) | (1U << ZEN_KEYRING_TESTNET);
+	const struct zen_keyring_operation operation = {
+		types, ZEN_KEYRING_VALUE,
+		sizeof(struct ecdh_guarded_workspace) + _Alignof(struct ecdh_guarded_workspace) - 1,
+		ecdh_guarded_run
+	};
+	return args->mode == ECDH_GUARDED_PUBLIC ?
+	       zen_keyring_ref_run_public(L, index, &operation, args) :
+	       zen_keyring_ref_run(L, index, &operation, args);
+}
+
+static int ecdh_is_guarded_key(lua_State *L) {
+	lua_pushboolean(L, zen_keyring_is_ref(L, 1));
+	return 1;
+}
+
+static int ecdh_guarded_public(lua_State *L) {
+	struct ecdh_guarded_operation args = {
+		.mode = ECDH_GUARDED_PUBLIC, .first = o_new(L, 2 * MODBYTES_256_28 + 1)
+	};
+	if(!args.first || ecdh_guarded_use(L, 1, &args) != ZEN_KEYRING_OK)
+		return luaL_error(L, "Guarded ECDH public key operation failed");
+	return 1;
+}
+
+static const octet *ecdh_public_octet(lua_State *L, int index) {
+	const octet *value = luaL_checkudata(L, index, "zenroom.octet");
+	if(lua_rawlen(L, index) != sizeof(*value) || !value->val || value->len < 0 ||
+	   value->len > value->max || value->len > MAX_OCTET) luaL_argerror(L, index, "invalid octet");
+	return value;
+}
+
+static int ecdh_guarded_message(lua_State *L, bool decrypt) {
+	struct ecdh_guarded_operation args = {
+		.mode = decrypt ? ECDH_GUARDED_OPEN : ECDH_GUARDED_SEAL,
+		.input = ecdh_public_octet(L, 2), .message = ecdh_public_octet(L, 3),
+		.iv = ecdh_public_octet(L, 4)
+	};
+	if(args.iv->len < 12) return luaL_error(L, "ECDH GCM IV must be at least 12 bytes");
+	if(decrypt) {
+		args.tag = ecdh_public_octet(L, 5);
+		if(args.tag->len != 16) return luaL_error(L, "ECDH GCM tag must be 16 bytes");
+	}
+	const int header_index = decrypt ? 6 : 5;
+	if(!lua_isnoneornil(L, header_index)) args.header = ecdh_public_octet(L, header_index);
+	args.first = o_new(L, args.message->len);
+	if(!decrypt) args.second = o_new(L, 16);
+	if(!args.first || (!decrypt && !args.second) || ecdh_guarded_use(L, 1, &args) != ZEN_KEYRING_OK) {
+		o_free(L, args.first);
+		o_free(L, args.second);
+		return luaL_error(L, args.auth_failed ? "AES-GCM authentication failed" :
+				  "Guarded ECDH message operation failed");
+	}
+	args.first->len = args.message->len;
+	if(args.second) args.second->len = 16;
+	return decrypt ? 1 : 2;
+}
+
+static int ecdh_guarded_seal(lua_State *L) { return ecdh_guarded_message(L, false); }
+static int ecdh_guarded_open(lua_State *L) { return ecdh_guarded_message(L, true); }
+
+static int ecdh_guarded_sign(lua_State *L, bool hashed, bool deterministic) {
+	const bool sha_arg = hashed || deterministic;
+	const int sha = sha_arg ? (int)luaL_checkinteger(L, 3) : SHA512;
+	if(sha != SHA256 && sha != SHA384 && sha != SHA512)
+		return luaL_error(L, "Guarded ECDH signing expects SHA-256, SHA-384 or SHA-512");
+	if(!lua_isnoneornil(L, sha_arg ? 4 : 3))
+		return luaL_error(L, "Guarded ECDH signing does not accept a supplied nonce");
+	struct ecdh_guarded_operation args = {
+		.vm = zen_get_context(L), .mode = deterministic ? ECDH_GUARDED_DETERMINISTIC_SIGN :
+							 ECDH_GUARDED_RANDOM_SIGN, .sha = sha, .hashed = hashed
+	};
+	args.input = o_arg(L, 2);
+	if(!args.input) return luaL_error(L, "Missing guarded ECDH signing input");
+	if(hashed && args.input->len != sha) {
+		o_free(L, args.input);
+		return luaL_error(L, "Guarded ECDH digest length does not match hash");
+	}
+	lua_createtable(L, 0, 2);
+	args.first = o_new(L, MODBYTES_256_28);
+	lua_setfield(L, -2, "r");
+	args.second = o_new(L, MODBYTES_256_28);
+	lua_setfield(L, -2, "s");
+	enum zen_keyring_result result = ZEN_KEYRING_UNAVAILABLE;
+	if(args.first && args.second) result = ecdh_guarded_use(L, 1, &args);
+	o_free(L, args.input);
+	if(result != ZEN_KEYRING_OK) return luaL_error(L, "Guarded ECDH signing failed (%d)", result);
+	if(hashed) {
+		lua_pushboolean(L, args.parity);
+		return 2;
+	}
+	return 1;
+}
 
 /// Instance Methods
 // @type keyring
@@ -90,6 +318,7 @@ end:
    @return OCTET public key
 */
 static int ecdh_pubgen(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return ecdh_guarded_public(L);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = o_arg(L, 1); SAFE_GOTO(sk, "Could not allocate secret key");
@@ -139,6 +368,8 @@ static int ecdh_pubcheck(lua_State *L) {
    @treturn[1] octet shared secret before key derivation
 */
 static int ecdh_session(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1) || zen_keyring_is_ref(L, 2))
+		return luaL_error(L, "Guarded ECDH requires a native message operation");
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *f = NULL, *s = NULL;
@@ -226,6 +457,7 @@ end:
 */
 
 static int ecdh_dsa_sign(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return ecdh_guarded_sign(L, false, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	octet *k = NULL;
@@ -288,6 +520,7 @@ end:
    assert( ECDH.verify_determinitsic(kp.public, m, signature, sha) )
 */
 static int ecdh_dsa_sign_det(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return ecdh_guarded_sign(L, false, true);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL;
@@ -317,6 +550,7 @@ end:
 For the generation of the k parameter we use HMAC with the SHA function of corresponding length.
  */
 static int ecdh_dsa_sign_det_hashed(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return ecdh_guarded_sign(L, true, true);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL;
@@ -357,6 +591,7 @@ end:
  * @return[2] y of the ephemeral public key
  */
 static int ecdh_dsa_sign_hashed(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return ecdh_guarded_sign(L, true, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL, *k = NULL;
@@ -705,10 +940,12 @@ int luaopen_ecdh(lua_State *L) {
 	const struct luaL_Reg ecdh_class[] = {
 		{"keygen",ecdh_keygen},
 		{"pubgen",ecdh_pubgen},
+		{"is_guarded_key",ecdh_is_guarded_key},
 		{"order",ecdh_order},
 		{"prime",ecdh_prime},
 		{"cofactor",ecdh_cofactor},
 		{"session", ecdh_session},
+		{"seal", ecdh_guarded_seal}, {"open", ecdh_guarded_open},
 		{"checkpub", ecdh_pubcheck},
 		{"pubcheck", ecdh_pubcheck},
 		{"validate", ecdh_pubcheck},

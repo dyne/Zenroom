@@ -6,7 +6,7 @@ globals = {
     'INSPECT', 'CBOR', 'JSON', 'ECDH', 'AES', 'HASH', 'BENCH', 'KDF',
     'MACHINE', 'DATE', 'VERSION', 'SEMVER', 'I', 'EXTRA', 'KEYS', 'CODEC', 'CACHE',
     'require', 'require_once','fif', 'deepmap', 'luatype', 'sort_pairs',
-    'empty', 'have', 'initkeyring', 'havekey', 'zenguard', 'exitcode',
+    'empty', 'have', 'initkeyring', 'havekey', 'createkey', 'zenguard', 'exitcode',
     'deprecated', 'mayhave', 'parse_prefix', 'strtok', 'strcasecmp',
     'uscore', 'debug_traceback', 'isnumber', 'trimq', 'load_scenario',
     'G2','ABC','ECDH', 'schema_get', 'deepsortmap', 

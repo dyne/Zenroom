@@ -37,6 +37,7 @@ under the License.
  */
 /* SU=m, m is Stack Usage */
 
+#include "operation_scratch.h"
 #include <stdlib.h>
 #include <string.h>
 #include "arch.h"
@@ -85,19 +86,21 @@ static void precompute(gcm *g,uchar *H)
 /* SU= 32 */
 static void gf2mul(gcm *g)
 {
+    AMCL_SCRATCH_FRAME;
     /* gf2m mul - Z=H*X mod 2^128 */
     int i,j,m,k;
-    unsign32 P[4];
+    typedef unsign32 P_buffer[4];
+    AMCL_SCRATCH_TEMP(P_buffer, P);
     unsign32 b;
 
-    P[0]=P[1]=P[2]=P[3]=0;
+    (*P)[0]=(*P)[1]=(*P)[2]=(*P)[3]=0;
     j=8;
     m=0;
     for (i=0; i<128; i++)
     {
         b=(unsign32)(g->stateX[m]>>(--j))&1;
         b=~b+1;
-        for (k=0; k<NB; k++) P[k]^=(g->table[i][k]&b);
+        for (k=0; k<NB; k++) (*P)[k]^=(g->table[i][k]&b);
         if (j==0)
         {
             j=8;
@@ -105,25 +108,28 @@ static void gf2mul(gcm *g)
             if (m==16) break;
         }
     }
-    for (i=j=0; i<NB; i++,j+=4) unpack(P[i],(uchar *)&g->stateX[j]);
+    for (i=j=0; i<NB; i++,j+=4) unpack((*P)[i],(uchar *)&g->stateX[j]);
 }
 
 /* SU= 32 */
 static void GCM_wrap(gcm *g)
 {
+    AMCL_SCRATCH_FRAME;
     /* Finish off GHASH */
     int i,j;
-    unsign32 F[4];
-    uchar L[16];
+    typedef unsign32 F_buffer[4];
+    AMCL_SCRATCH_TEMP(F_buffer, F);
+    typedef uchar L_buffer[16];
+    AMCL_SCRATCH_TEMP(L_buffer, L);
 
     /* convert lengths from bytes to bits */
-    F[0]=(g->lenA[0]<<3)|(g->lenA[1]&0xE0000000)>>29;
-    F[1]=g->lenA[1]<<3;
-    F[2]=(g->lenC[0]<<3)|(g->lenC[1]&0xE0000000)>>29;
-    F[3]=g->lenC[1]<<3;
-    for (i=j=0; i<NB; i++,j+=4) unpack(F[i],(uchar *)&L[j]);
+    (*F)[0]=(g->lenA[0]<<3)|(g->lenA[1]&0xE0000000)>>29;
+    (*F)[1]=g->lenA[1]<<3;
+    (*F)[2]=(g->lenC[0]<<3)|(g->lenC[1]&0xE0000000)>>29;
+    (*F)[3]=g->lenC[1]<<3;
+    for (i=j=0; i<NB; i++,j+=4) unpack((*F)[i],(uchar *)&(*L)[j]);
 
-    for (i=0; i<16; i++) g->stateX[i]^=L[i];
+    for (i=0; i<16; i++) g->stateX[i]^=(*L)[i];
     gf2mul(g);
 }
 
@@ -147,22 +153,29 @@ static int GCM_ghash(gcm *g,char *plain,int len)
     return 1;
 }
 
+int AMCL_(GCM_AUTH_CIPHERTEXT)(gcm *g,char *cipher,int len)
+{
+    return GCM_ghash(g,cipher,len);
+}
+
 /* SU= 48 */
 /* Initialize GCM mode */
 void GCM_init(gcm* g,int nk,char *key,int niv,char *iv)
 {
+    AMCL_SCRATCH_FRAME;
     /* iv size niv is usually 12 bytes (96 bits). AES key size nk can be 16,24 or 32 bytes */
     int i;
-    uchar H[16];
+    typedef uchar H_buffer[16];
+    AMCL_SCRATCH_TEMP(H_buffer, H);
     for (i=0; i<16; i++)
     {
-        H[i]=0;
+        (*H)[i]=0;
         g->stateX[i]=0;
     }
 
     AES_init(&(g->a),ECB,nk,key,iv);
-    AES_ecb_encrypt(&(g->a),H);     /* E(K,0) */
-    precompute(g,H);
+    AES_ecb_encrypt(&(g->a),(*H));     /* E(K,0) */
+    precompute(g,(*H));
 
     g->lenA[0]=g->lenC[0]=g->lenA[1]=g->lenC[1]=0;
     if (niv==12)
@@ -174,7 +187,7 @@ void GCM_init(gcm* g,int nk,char *key,int niv,char *iv)
     else
     {
         g->status=GCM_ACCEPTING_CIPHER;
-        GCM_ghash(g,iv,niv); /* GHASH(H,0,IV) */
+        GCM_ghash(g,iv,niv); /* GHASH((*H),0,IV) */
         GCM_wrap(g);
         for (i=0; i<16; i++)
         {
@@ -213,10 +226,12 @@ int GCM_add_header(gcm* g,char *header,int len)
 /* Add Plaintext - included and encrypted */
 int GCM_add_plain(gcm *g,char *cipher,char *plain,int len)
 {
+    AMCL_SCRATCH_FRAME;
     /* Add plaintext to extract ciphertext, len is length of plaintext.  */
     int i,j=0;
     unsign32 counter;
-    uchar B[16];
+    typedef uchar B_buffer[16];
+    AMCL_SCRATCH_TEMP(B_buffer, B);
     if (g->status==GCM_ACCEPTING_HEADER) g->status=GCM_ACCEPTING_CIPHER;
     if (g->status!=GCM_ACCEPTING_CIPHER) return 0;
 
@@ -225,12 +240,12 @@ int GCM_add_plain(gcm *g,char *cipher,char *plain,int len)
         counter=pack((uchar *)&(g->a.f[12]));
         counter++;
         unpack(counter,(uchar *)&(g->a.f[12]));  /* increment counter */
-        for (i=0; i<16; i++) B[i]=g->a.f[i];
-        AES_ecb_encrypt(&(g->a),B);        /* encrypt it  */
+        for (i=0; i<16; i++) (*B)[i]=g->a.f[i];
+        AES_ecb_encrypt(&(g->a),(*B));        /* encrypt it  */
 
         for (i=0; i<16 && j<len; i++)
         {
-            cipher[j]=plain[j]^B[i];
+            cipher[j]=plain[j]^(*B)[i];
             g->stateX[i]^=cipher[j++];
             g->lenC[1]++;
             if (g->lenC[1]==0) g->lenC[0]++;
@@ -245,11 +260,13 @@ int GCM_add_plain(gcm *g,char *cipher,char *plain,int len)
 /* Add Ciphertext - decrypts to plaintext */
 int GCM_add_cipher(gcm *g,char *plain,char *cipher,int len)
 {
+    AMCL_SCRATCH_FRAME;
     /* Add ciphertext to extract plaintext, len is length of ciphertext. */
     int i,j=0;
     unsign32 counter;
     char oc;
-    uchar B[16];
+    typedef uchar B_buffer[16];
+    AMCL_SCRATCH_TEMP(B_buffer, B);
     if (g->status==GCM_ACCEPTING_HEADER) g->status=GCM_ACCEPTING_CIPHER;
     if (g->status!=GCM_ACCEPTING_CIPHER) return 0;
 
@@ -258,12 +275,12 @@ int GCM_add_cipher(gcm *g,char *plain,char *cipher,int len)
         counter=pack((uchar *)&(g->a.f[12]));
         counter++;
         unpack(counter,(uchar *)&(g->a.f[12]));  /* increment counter */
-        for (i=0; i<16; i++) B[i]=g->a.f[i];
-        AES_ecb_encrypt(&(g->a),B);        /* encrypt it  */
+        for (i=0; i<16; i++) (*B)[i]=g->a.f[i];
+        AES_ecb_encrypt(&(g->a),(*B));        /* encrypt it  */
         for (i=0; i<16 && j<len; i++)
         {
             oc=cipher[j];
-            plain[j]=cipher[j]^B[i];
+            plain[j]=cipher[j]^(*B)[i];
             g->stateX[i]^=oc;
             j++;
             g->lenC[1]++;

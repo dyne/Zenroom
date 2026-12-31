@@ -113,6 +113,16 @@ typedef struct
     FP_YYY z;/**< z-coordinate of point */
 } ECP_ZZZ;
 
+typedef struct
+{
+    BIG_XXX scalar[3];
+    ECP_ZZZ points[10];
+    sign8 digits[2+(NLEN_XXX*BASEBITS_XXX+3)/4];
+} ECP_ZZZ_mul_workspace;
+
+extern void ECP_ZZZ_mul_using(ECP_ZZZ *point,BIG_XXX scalar,ECP_ZZZ_mul_workspace *work);
+
+
 
 /* ECP E(Fp) prototypes */
 /**	@brief Tests for ECP point equal to infinity

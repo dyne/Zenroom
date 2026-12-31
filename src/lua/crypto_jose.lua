@@ -25,26 +25,21 @@ local jose = { }
 
 -- create a jwk encoded key starting from the sk/pk
 -- @param alg alg in jwk
--- @param sk_flag sk flag, if true the alg sk will be inserted in the jwk
+-- @param sk_flag legacy private-export flag, unsupported for guarded keys
 -- @param pk a specific public key to be used
 -- @return jwk
 function jose.create_jwk(alg, sk_flag, pk)
     if sk_flag and pk then
         error('JWK can not be created with zenroom sk and custom pk', 2)
     end
+    if sk_flag then
+        error('Guarded private JWK requires an authorized Zencode export', 2)
+    end
     local crypto <const> = CRYPTO.load(alg)
     local jwk = { alg = O.from_string(crypto.IANA) }
-    local sk
-    if sk_flag then
-        sk = havekey(crypto.keyname)
-    end
     local pub = pk or mayhave(crypto.keyname..' public key')
     if not pub and crypto.pubgen then
-        if not sk then
-            sk = havekey(crypto.keyname)
-        end
-        -- need to create a copy of the sk octet since rsa causes it to be consumed by the pubgen function and not available for the sign call
-        pub = crypto.pubgen(O.copy(sk, 0, #sk))
+        pub = crypto.pubgen(havekey(crypto.keyname))
     end
     if crypto.IANA == 'ES256' then
         local key_ops = { }
@@ -54,10 +49,6 @@ function jose.create_jwk(alg, sk_flag, pk)
             table.insert(key_ops,O.from_string'verify')
             -- custom call since we know has .public_xy
             jwk.x, jwk.y = crypto.class.public_xy(pub)
-        end
-        if sk_flag then
-            table.insert(key_ops,O.from_string'sign')
-            jwk.d = sk
         end
         jwk.key_ops = key_ops
         return jwk
@@ -69,10 +60,6 @@ function jose.create_jwk(alg, sk_flag, pk)
         if pub then
             table.insert(key_ops,O.from_string'verify')
             jwk.x = pub
-        end
-        if sk_flag then
-            table.insert(key_ops,O.from_string'sign')
-            jwk.d = sk
         end
         jwk.key_ops = key_ops
         return jwk
@@ -86,10 +73,6 @@ function jose.create_jwk(alg, sk_flag, pk)
             -- custom call since we know has .public_xy
             jwk.x, jwk.y = crypto.class.public_xy(pub)
         end
-        if sk_flag then
-            table.insert(key_ops,O.from_string'sign')
-            jwk.d = sk
-        end
         jwk.key_ops = key_ops
         return jwk
     end
@@ -98,10 +81,6 @@ function jose.create_jwk(alg, sk_flag, pk)
         if pub then
             table.insert(key_ops,O.from_string'verify')
             jwk.x = pub
-        end
-        if sk_flag then
-            table.insert(key_ops,O.from_string'sign')
-            jwk.d = sk
         end
         jwk.alg = O.from_string(crypto.IANA)
         jwk.kty = O.from_string'AKP'
@@ -118,10 +97,6 @@ function jose.create_jwk(alg, sk_flag, pk)
             -- removing leading zeros for jwk export
             jwk.n = O.trim(jwk.n)
             jwk.e = O.trim(jwk.e)
-        end
-        if sk_flag then
-            table.insert(key_ops,O.from_string'sign')
-            jwk.d = sk
         end
         jwk.key_ops = key_ops
         return jwk

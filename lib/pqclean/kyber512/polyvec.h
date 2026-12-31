@@ -18,6 +18,8 @@ void PQCLEAN_KYBER512_CLEAN_polyvec_ntt(polyvec *r);
 void PQCLEAN_KYBER512_CLEAN_polyvec_invntt_tomont(polyvec *r);
 
 void PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_montgomery(poly *r, const polyvec *a, const polyvec *b);
+void PQCLEAN_KYBER512_CLEAN_polyvec_basemul_acc_workspace(poly *r, const polyvec *a,
+        const polyvec *b, poly *work);
 
 void PQCLEAN_KYBER512_CLEAN_polyvec_reduce(polyvec *r);
 

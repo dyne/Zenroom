@@ -9,6 +9,15 @@
 */
 
 
+#ifdef ED25519_ZENROOM_SCRATCH
+#include "operation_scratch.h"
+#define DONNA_SCRATCH_FRAME AMCL_SCRATCH_FRAME
+#define DONNA_SCRATCH_TEMP(type, name) AMCL_SCRATCH_ALIGNED_TEMP(type, name, 16)
+#else
+#define DONNA_SCRATCH_FRAME ((void)0)
+#define DONNA_SCRATCH_TEMP(type, name) type ALIGN(16) ordinary_##name; type *name = &ordinary_##name
+#endif
+
 #include "ed25519-donna-portable.h"
 
 #if defined(ED25519_SSE2)

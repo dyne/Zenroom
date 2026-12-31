@@ -95,6 +95,9 @@ function petition.prove_sign_petition(pub, m)
  end
  
  function petition.prove_tally_petition(sk, scores)
+    local pos, neg, challenge, response =
+       ZEN.keyring_credential_tally(sk, SALT, scores.pos.left, scores.neg.left)
+    if pos then return { dec = { pos = pos, neg = neg }, rx = response, c = challenge } end
     local wx = INT.random()
     local Aw = { wx:modneg(O) * scores.pos.left,
                  wx:modneg(O) * scores.neg.left  }

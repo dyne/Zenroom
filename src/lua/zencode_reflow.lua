@@ -105,28 +105,20 @@ local function _makeuid(src)
 end
 
 When("create reflow key",function()
-        -- keygen: δ = r.O ; γ = δ.G2
-        initkeyring 'reflow'
-        ACK.keyring.reflow = INT.random()
-        -- BLS secret signing key
+        createkey'reflow'
 end)
 
 When("create reflow key with secret key ''",function(sec)
-    local sk = have(sec)
-    initkeyring'reflow'
-    ACK.keyring.reflow = INT.new(sk)
+    createkey('reflow', sec)
 end)
 When("create reflow key with secret ''",
 function(sec)
-    local sk = have(sec)
-    initkeyring'reflow'
-    ACK.keyring.reflow = INT.new(sk)
+    createkey('reflow', sec)
 end)
 
 When("create reflow public key",function()
         empty 'reflow public key'
-        havekey 'reflow'
-        ACK.reflow_public_key = G2 * ACK.keyring.reflow
+        ACK.reflow_public_key = ECP2.guarded_public(havekey'reflow')
 	new_codec'reflow public key'
 end)
 
@@ -227,12 +219,12 @@ When("create reflow signature",function()
 	   ABC.prove_cred_uid(
 	      pubcred,
 	      ACK.credentials,
-	      ACK.keyring.credential,
+	      havekey('credential'),
 	      ACK.reflow_seal.identity
 	   )
 	ACK.reflow_signature = {
 	   identity = ACK.reflow_seal.identity,
-	   signature = ACK.reflow_seal.identity * ACK.keyring.reflow,
+	   signature = ECP.guarded_multiply(ACK.reflow_seal.identity, havekey'reflow'),
 	   proof = p,
 	   zeta = z
 	}
@@ -376,13 +368,13 @@ When("create material passport of ''",function(obj)
 	  local SID = UID + _aggregate_array(ACK.fingerprints)
 	  local r = INT.random() -- blinding factor
 	  local p, z = ABC.prove_cred_uid(issuer_pub, cred,
-									  ACK.keyring.credential, SID)
+									  havekey('credential'), SID)
 	  ACK.material_passport = {
 		 seal = {
 			identity = UID,
 			fingerprints = ACK.fingerprints, -- optional
-			SM = (SID * r) + (SID * key), -- blinding factor
-			verifier = (G2 * r) + (G2 * key)
+			SM = (SID * r) + ECP.guarded_multiply(SID, key), -- blinding factor
+			verifier = (G2 * r) + ECP2.guarded_public(key)
 		 },
 		 proof = p,
 		 zeta = z

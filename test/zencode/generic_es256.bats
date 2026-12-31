@@ -37,18 +37,8 @@ EOF
     save_output bob_pubkey.json
 }
 
-@test "check that secret key doesn't changes on pubkey generation" {
-    cat << EOF | zexe keygen_immutable.zen
-Scenario es256
-Given I am known as 'Carl'
-When I create the es256 key
-and I copy the 'es256' from 'keyring' to 'es256 before'
-and I create the es256 public key
-and I copy the 'es256' from 'keyring' to 'es256 after'
-and I verify 'es256 before' is equal to 'es256 after'
-Then print 'es256 before' as 'hex'
-and print 'es256 after' as 'hex'
-EOF
+@test "public key generation preserves the guarded slot" {
+    assert_guarded_key_immutable es256 "es256" keygen_immutable.zen
 }
 
 @test "Alice signs a message" {

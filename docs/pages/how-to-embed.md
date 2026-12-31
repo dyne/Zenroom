@@ -62,10 +62,31 @@ The new arguments are:
 More internal functions are made available to C/C++ applications, breaking up the execution in a typical init / exec / teardown sequence:
 
 ```c
-zenroom_t *zen_init(const char *conf, char *keys, char *data);
-int  zen_exec_zencode(zenroom_t *Z, const char *script);
+zenroom_t *zen_init(const char *conf, const char *keys, const char *data);
+int zen_exec_zencode(zenroom_t *Z, const char *script);
+int zen_exec_zencode_inputs(zenroom_t *Z, const char *script,
+                            const char *keys, const char *data,
+                            const char *extra, const char *prelude);
 void zen_teardown(zenroom_t *zenroom);
 ```
+
+For a split Zencode request, initialize with `zen_init(conf, NULL, NULL)`
+and pass the original input strings to `zen_exec_zencode_inputs`. The VM
+borrows those strings for the duration of the call. Keep them readable and
+unchanged until it returns, then release them according to your application's
+retention policy. The optional prelude can set runtime values before
+Zencode input is decoded. Use `zen_exec_zencode` for a request without
+inputs or a prelude. The input parameters to `zen_init` configure the raw
+Lua globals. A Zencode request on a VM holding those inputs is rejected.
+The one-call Zencode APIs and their bindings already use the guarded route.
+
+By default, an executed Zencode statement that explicitly authorizes a
+private result can write it to the caller's final output. Set
+`keyringexport=off` in the host configuration to deny those exports while
+allowing guarded key operations. Generic printing and debugging can only
+access public values. Treat authorized stdout and caller-provided output
+buffers as secret-bearing.
+
 
 In addition to these calls there is also one that allows to execute directly a limited set of Lua instructions using the Zenroom VM, excluding those accessing network and filesystem (`os` etc.)
 ```c

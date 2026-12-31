@@ -129,8 +129,13 @@ check-keyring-pool: deps ${ZEN_SOURCES} ${milagro_core} ${luasrc}/liblua.a
 	${cc} ${cflags} "${keyring_layout_obj}" src/zen_keyring_ingress.o src/zen_keyring_egress.o src/base58.o ${milagro_core} -o "${keyring_layout_exe}"
 	"${keyring_layout_exe}"
 	${zenroom_cc} ${cflags} -c test/api/keyring_guard.c -o build/Zenroom-keyring-guard.o
-	${cxx} ${cflags} $(filter-out src/zen_keyring_pool.o,${ZEN_SOURCES}) build/Zenroom-keyring-guard.o \
+	${cxx} ${cflags} $(filter-out src/zen_keyring_pool.o src/zen_keyring_producers.o,${ZEN_SOURCES}) build/Zenroom-keyring-guard.o \
 		-o build/Zenroom-keyring-guard ${ldflags} ${TARGET_LDADD} -Wl,--wrap=write
+	bash test/api/keyring_source_check.sh src/lualibs_detected.o
 	build/Zenroom-keyring-guard
+	${zenroom_cc} ${cflags} -DMLK_KEYGEN_PCT -DMLKEM_K=2 -DMLK_NAMESPACE_PREFIX=mlkem512 \
+		test/api/keyring_mlkem_pct.c lib/mlkem/mlkem/kem.c \
+		lib/mlkem/test/build/libmlkem512.a -o build/Zenroom-keyring-mlkem-pct
+	build/Zenroom-keyring-mlkem-pct
 
 include build/deps.mk

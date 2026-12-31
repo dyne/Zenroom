@@ -1,6 +1,7 @@
 #ifndef PQCLEAN_DILITHIUM2_CLEAN_POLY_H
 #define PQCLEAN_DILITHIUM2_CLEAN_POLY_H
 #include "params.h"
+#include "../fips202.h"
 #include <stdint.h>
 
 typedef struct {
@@ -31,18 +32,26 @@ void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform(poly *a,
 void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_eta(poly *a,
         const uint8_t seed[CRHBYTES],
         uint16_t nonce);
+#define PQCLEAN_DILITHIUM2_ETA_BUFFER (2 * SHAKE256_RATE)
+void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_eta_workspace(poly *a, const uint8_t seed[CRHBYTES],
+        uint16_t nonce, uint8_t buffer[PQCLEAN_DILITHIUM2_ETA_BUFFER],
+        uint64_t state[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]);
+void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_gamma1_workspace(poly *a, const uint8_t seed[CRHBYTES], uint16_t nonce,
+        uint8_t buf[POLYZ_PACKEDBYTES], uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]);
 void PQCLEAN_DILITHIUM2_CLEAN_poly_uniform_gamma1(poly *a,
         const uint8_t seed[CRHBYTES],
         uint16_t nonce);
 void PQCLEAN_DILITHIUM2_CLEAN_poly_challenge(poly *c, const uint8_t seed[SEEDBYTES]);
 
 void PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack(uint8_t *r, const poly *a);
+void PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack_workspace(uint8_t *r, const poly *a, uint8_t tmp[8]);
 void PQCLEAN_DILITHIUM2_CLEAN_polyeta_unpack(poly *r, const uint8_t *a);
 
 void PQCLEAN_DILITHIUM2_CLEAN_polyt1_pack(uint8_t *r, const poly *a);
 void PQCLEAN_DILITHIUM2_CLEAN_polyt1_unpack(poly *r, const uint8_t *a);
 
 void PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack(uint8_t *r, const poly *a);
+void PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack_workspace(uint8_t *r, const poly *a, uint32_t tmp[8]);
 void PQCLEAN_DILITHIUM2_CLEAN_polyt0_unpack(poly *r, const uint8_t *a);
 
 void PQCLEAN_DILITHIUM2_CLEAN_polyz_pack(uint8_t *r, const poly *a);

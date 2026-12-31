@@ -38,32 +38,33 @@ lt_modm(bignum256modm_element_t a, bignum256modm_element_t b) {
 /* see HAC, Alg. 14.42 Step 4 */
 static void
 reduce256_modm(bignum256modm r) {
-	bignum256modm t;
+	DONNA_SCRATCH_FRAME;
+	DONNA_SCRATCH_TEMP(bignum256modm, t);
 	bignum256modm_element_t b = 0, pb, mask;
 
 	/* t = r - m */
 	pb = 0;
-	pb += modm_m[0]; b = lt_modm(r[0], pb); t[0] = (r[0] - pb + (b << 30)); pb = b;
-	pb += modm_m[1]; b = lt_modm(r[1], pb); t[1] = (r[1] - pb + (b << 30)); pb = b;
-	pb += modm_m[2]; b = lt_modm(r[2], pb); t[2] = (r[2] - pb + (b << 30)); pb = b;
-	pb += modm_m[3]; b = lt_modm(r[3], pb); t[3] = (r[3] - pb + (b << 30)); pb = b;
-	pb += modm_m[4]; b = lt_modm(r[4], pb); t[4] = (r[4] - pb + (b << 30)); pb = b;
-	pb += modm_m[5]; b = lt_modm(r[5], pb); t[5] = (r[5] - pb + (b << 30)); pb = b;
-	pb += modm_m[6]; b = lt_modm(r[6], pb); t[6] = (r[6] - pb + (b << 30)); pb = b;
-	pb += modm_m[7]; b = lt_modm(r[7], pb); t[7] = (r[7] - pb + (b << 30)); pb = b;
-	pb += modm_m[8]; b = lt_modm(r[8], pb); t[8] = (r[8] - pb + (b << 16));
+	pb += modm_m[0]; b = lt_modm(r[0], pb); (*t)[0] = (r[0] - pb + (b << 30)); pb = b;
+	pb += modm_m[1]; b = lt_modm(r[1], pb); (*t)[1] = (r[1] - pb + (b << 30)); pb = b;
+	pb += modm_m[2]; b = lt_modm(r[2], pb); (*t)[2] = (r[2] - pb + (b << 30)); pb = b;
+	pb += modm_m[3]; b = lt_modm(r[3], pb); (*t)[3] = (r[3] - pb + (b << 30)); pb = b;
+	pb += modm_m[4]; b = lt_modm(r[4], pb); (*t)[4] = (r[4] - pb + (b << 30)); pb = b;
+	pb += modm_m[5]; b = lt_modm(r[5], pb); (*t)[5] = (r[5] - pb + (b << 30)); pb = b;
+	pb += modm_m[6]; b = lt_modm(r[6], pb); (*t)[6] = (r[6] - pb + (b << 30)); pb = b;
+	pb += modm_m[7]; b = lt_modm(r[7], pb); (*t)[7] = (r[7] - pb + (b << 30)); pb = b;
+	pb += modm_m[8]; b = lt_modm(r[8], pb); (*t)[8] = (r[8] - pb + (b << 16));
 
 	/* keep r if r was smaller than m */
 	mask = b - 1;
-	r[0] ^= mask & (r[0] ^ t[0]);
-	r[1] ^= mask & (r[1] ^ t[1]);
-	r[2] ^= mask & (r[2] ^ t[2]);
-	r[3] ^= mask & (r[3] ^ t[3]);
-	r[4] ^= mask & (r[4] ^ t[4]);
-	r[5] ^= mask & (r[5] ^ t[5]);
-	r[6] ^= mask & (r[6] ^ t[6]);
-	r[7] ^= mask & (r[7] ^ t[7]);
-	r[8] ^= mask & (r[8] ^ t[8]);
+	r[0] ^= mask & (r[0] ^ (*t)[0]);
+	r[1] ^= mask & (r[1] ^ (*t)[1]);
+	r[2] ^= mask & (r[2] ^ (*t)[2]);
+	r[3] ^= mask & (r[3] ^ (*t)[3]);
+	r[4] ^= mask & (r[4] ^ (*t)[4]);
+	r[5] ^= mask & (r[5] ^ (*t)[5]);
+	r[6] ^= mask & (r[6] ^ (*t)[6]);
+	r[7] ^= mask & (r[7] ^ (*t)[7]);
+	r[8] ^= mask & (r[8] ^ (*t)[8]);
 }
 
 /*
@@ -71,9 +72,16 @@ reduce256_modm(bignum256modm r) {
 
 	Instead of passing in x, pre-process in to q1 and r1 for efficiency
 */
+struct ed25519_scalar_work {
+	unsigned char bytes[64];
+	bignum256modm_element_t limbs[16];
+	bignum256modm q1, r1, q3, r2;
+};
+
 static void
-barrett_reduce256_modm(bignum256modm r, const bignum256modm q1, const bignum256modm r1) {
-	bignum256modm q3, r2;
+barrett_reduce256_modm(bignum256modm r, const bignum256modm q1, const bignum256modm r1,
+		      struct ed25519_scalar_work *work) {
+	bignum256modm_element_t *q3 = work->q3, *r2 = work->r2;
 	uint64_t c;
 	bignum256modm_element_t f, b, pb;
 
@@ -158,9 +166,10 @@ add256_modm(bignum256modm r, const bignum256modm x, const bignum256modm y) {
 }
 
 /* multiplication modulo m */
-static void 
-mul256_modm(bignum256modm r, const bignum256modm x, const bignum256modm y) {
-	bignum256modm r1, q1;
+static void
+mul256_modm_using(bignum256modm r, const bignum256modm x, const bignum256modm y,
+		  struct ed25519_scalar_work *work) {
+	bignum256modm_element_t *q1 = work->q1, *r1 = work->r1;
 	uint64_t c;
 	bignum256modm_element_t f;
 
@@ -201,15 +210,23 @@ mul256_modm(bignum256modm r, const bignum256modm x, const bignum256modm y) {
 	c += mul32x32_64(x[8], y[8]);
 	f = (bignum256modm_element_t)c; q1[7] = (q1[7] | (f << 22)) & 0x3fffffff; q1[8] = (f >> 8) & 0x3fffff;
 
-	barrett_reduce256_modm(r, q1, r1);
+	barrett_reduce256_modm(r, q1, r1, work);
 }
 
 static void
-expand256_modm(bignum256modm out, const unsigned char *in, size_t len) {
-	unsigned char work[64] = {0};
-	bignum256modm_element_t x[16];
-	bignum256modm q1;
+mul256_modm(bignum256modm r, const bignum256modm x, const bignum256modm y) {
+	struct ed25519_scalar_work work;
+	mul256_modm_using(r, x, y, &work);
+}
 
+
+static void
+expand256_modm_using(bignum256modm out, const unsigned char *in, size_t len,
+		     struct ed25519_scalar_work *state) {
+	unsigned char *work = state->bytes;
+	bignum256modm_element_t *x = state->limbs, *q1 = state->q1;
+
+	memset(work, 0, sizeof state->bytes);
 	memcpy(work, in, len);
 	x[0] = U8TO32_LE(work +  0);
 	x[1] = U8TO32_LE(work +  4);
@@ -254,8 +271,15 @@ expand256_modm(bignum256modm out, const unsigned char *in, size_t len) {
 	q1[7] = ((x[14] >> 10) | (x[15] << 22)) & 0x3fffffff;
 	q1[8] = ((x[15] >>  8)                );	
 
-	barrett_reduce256_modm(out, q1, out);
+	barrett_reduce256_modm(out, q1, out, state);
 }
+
+static void
+expand256_modm(bignum256modm out, const unsigned char *in, size_t len) {
+	struct ed25519_scalar_work work;
+	expand256_modm_using(out, in, len, &work);
+}
+
 
 static void
 expand_raw256_modm(bignum256modm out, const unsigned char in[32]) {

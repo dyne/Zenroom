@@ -2,6 +2,7 @@
 #define PQCLEAN_KYBER512_CLEAN_API_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #define PQCLEAN_KYBER512_CLEAN_CRYPTO_SECRETKEYBYTES  1632
 #define PQCLEAN_KYBER512_CLEAN_CRYPTO_PUBLICKEYBYTES  800
@@ -11,6 +12,9 @@
 
 /* Disabled: use PQCLEAN_KYBER512_CLEAN_crypto_kem_keypair_derand(). */
 int PQCLEAN_KYBER512_CLEAN_crypto_kem_keypair(uint8_t *pk, uint8_t *sk);
+size_t PQCLEAN_KYBER512_CLEAN_keypair_workspace_bytes(void);
+int PQCLEAN_KYBER512_CLEAN_crypto_kem_keypair_workspace(uint8_t *pk, uint8_t *sk,
+        const uint8_t coins[64], void *workspace);
 
 /* Disabled: use PQCLEAN_KYBER512_CLEAN_crypto_kem_enc_derand(). */
 int PQCLEAN_KYBER512_CLEAN_crypto_kem_enc(uint8_t *ct, uint8_t *ss, const uint8_t *pk);

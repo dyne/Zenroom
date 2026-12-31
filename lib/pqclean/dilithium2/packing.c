@@ -65,13 +65,13 @@ void PQCLEAN_DILITHIUM2_CLEAN_unpack_pk(uint8_t rho[SEEDBYTES],
 *              - const polyvecl *s1: pointer to vector s1
 *              - const polyveck *s2: pointer to vector s2
 **************************************************/
-void PQCLEAN_DILITHIUM2_CLEAN_pack_sk(uint8_t sk[PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_SECRETKEYBYTES],
+void PQCLEAN_DILITHIUM2_CLEAN_pack_sk_workspace(uint8_t sk[PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_SECRETKEYBYTES],
                                       const uint8_t rho[SEEDBYTES],
                                       const uint8_t tr[SEEDBYTES],
                                       const uint8_t key[SEEDBYTES],
                                       const polyveck *t0,
                                       const polyvecl *s1,
-                                      const polyveck *s2) {
+                                      const polyveck *s2, union dilithium_pack_workspace *work) {
     unsigned int i;
 
     for (i = 0; i < SEEDBYTES; ++i) {
@@ -90,18 +90,28 @@ void PQCLEAN_DILITHIUM2_CLEAN_pack_sk(uint8_t sk[PQCLEAN_DILITHIUM2_CLEAN_CRYPTO
     sk += SEEDBYTES;
 
     for (i = 0; i < L; ++i) {
-        PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack(sk + i * POLYETA_PACKEDBYTES, &s1->vec[i]);
+        PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack_workspace(sk + i * POLYETA_PACKEDBYTES, &s1->vec[i],
+                                                     work->bytes);
     }
     sk += L * POLYETA_PACKEDBYTES;
 
     for (i = 0; i < K; ++i) {
-        PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack(sk + i * POLYETA_PACKEDBYTES, &s2->vec[i]);
+        PQCLEAN_DILITHIUM2_CLEAN_polyeta_pack_workspace(sk + i * POLYETA_PACKEDBYTES, &s2->vec[i],
+                                                     work->bytes);
     }
     sk += K * POLYETA_PACKEDBYTES;
 
     for (i = 0; i < K; ++i) {
-        PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack(sk + i * POLYT0_PACKEDBYTES, &t0->vec[i]);
+        PQCLEAN_DILITHIUM2_CLEAN_polyt0_pack_workspace(sk + i * POLYT0_PACKEDBYTES, &t0->vec[i],
+                                                     work->words);
     }
+}
+
+void PQCLEAN_DILITHIUM2_CLEAN_pack_sk(uint8_t sk[PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_SECRETKEYBYTES],
+        const uint8_t rho[SEEDBYTES], const uint8_t tr[SEEDBYTES], const uint8_t key[SEEDBYTES],
+        const polyveck *t0, const polyvecl *s1, const polyveck *s2) {
+    union dilithium_pack_workspace work;
+    PQCLEAN_DILITHIUM2_CLEAN_pack_sk_workspace(sk, rho, tr, key, t0, s1, s2, &work);
 }
 
 /*************************************************

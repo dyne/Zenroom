@@ -1,6 +1,7 @@
 #ifndef PQCLEAN_KYBER512_CLEAN_POLY_H
 #define PQCLEAN_KYBER512_CLEAN_POLY_H
 #include "params.h"
+#include "../fips202.h"
 #include <stdint.h>
 
 /*
@@ -21,7 +22,13 @@ void PQCLEAN_KYBER512_CLEAN_poly_frommsg(poly *r, const uint8_t msg[KYBER_INDCPA
 void PQCLEAN_KYBER512_CLEAN_poly_tomsg(uint8_t msg[KYBER_INDCPA_MSGBYTES], const poly *a);
 
 void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1(poly *r, const uint8_t seed[KYBER_SYMBYTES], uint8_t nonce);
+void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta1_workspace(poly *r,
+        const uint8_t seed[KYBER_SYMBYTES], uint8_t nonce, uint8_t buf[KYBER_ETA1 * KYBER_N / 4],
+        uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]);
 
+void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2_workspace(poly *r,
+        const uint8_t seed[KYBER_SYMBYTES], uint8_t nonce, uint8_t buf[KYBER_ETA2 * KYBER_N / 4],
+        uint64_t sponge[PQC_SHAKEINCCTX_BYTES / sizeof(uint64_t)]);
 void PQCLEAN_KYBER512_CLEAN_poly_getnoise_eta2(poly *r, const uint8_t seed[KYBER_SYMBYTES], uint8_t nonce);
 
 void PQCLEAN_KYBER512_CLEAN_poly_ntt(poly *r);

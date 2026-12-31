@@ -32,15 +32,45 @@ struct zen_keyring_public_output {
 	struct zen_keyring_public_insertion plain;
 	struct zen_keyring_public_insertion mine;
 	bool mine_nested;
-	bool mine_first_on_tie;
 };
 
 HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_public_json(
 	const char *public_json, size_t length, const char *actor, bool plain, bool sorted,
 	struct zen_keyring_public_output *out);
 
-/* Internal native request authority. No operation is made available in Lua. */
-HEDLEY_PRIVATE bool zen_keyring_prepare_export(
+struct zen_keyring_emitter;
+
+enum { ZEN_KEYRING_EXTRA_EXPORTS = 32 };
+
+enum zen_keyring_extra_kind { ZEN_EXPORT_SOURCE, ZEN_EXPORT_KEM, ZEN_EXPORT_JWK };
+
+struct zen_keyring_output_member {
+	enum zen_keyring_extra_kind kind;
+	enum zen_keyring_type type;
+	struct zen_keyring_identity identity;
+	unsigned int route;
+	const char *name;
+};
+
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_public_member(
+	const char *json, size_t length, const char *parent, const char *name, bool sorted,
+	struct zen_keyring_public_insertion *out);
+
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_send_output_with_members(
+	zenroom_t *Z, unsigned int executed, const char *public_json, size_t length, bool sorted,
+	const struct zen_keyring_output_member *members, size_t count, const char *encoding);
+
+HEDLEY_PRIVATE bool zen_keyring_emit_encoded(
+	const struct zen_keyring_emitter *out, const unsigned char *data, size_t len,
+	unsigned char *work, size_t work_size, const char *encoding);
+
+struct zen_keyring_bound_ref;
+
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_private_jwk_slot(
+	zenroom_t *Z, const char *scope, enum zen_keyring_type type, struct zen_keyring_bound_ref *ref);
+
+/* Bind the parsed actor and the host's export authority for this request. */
+HEDLEY_PRIVATE bool zen_keyring_prepare_request(
 	zenroom_t *Z, unsigned int declared, const struct zen_keyring_export_policy *policy,
 	char *actor, bool actor_specified);
 HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_send_output(

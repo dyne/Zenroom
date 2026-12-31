@@ -83,37 +83,13 @@ local function redact_heap_value(value, path)
 end
 
 local function debug_heap_schema(redact)
-    -- TODO: here we assume that keyring is only made of BIG or OCTET
-    local function zero_all_contents(v)
-        local t <const> = type(v)
-        if t == 'table' then
-            zero_all_contents(v)
-        else
-            if t == 'zenroom.big' then
-                return BIG.new(#v:octet())
-            elseif iszen(t) then
-                return O.zero(#v:octet())
-            else
-                return O.zero(1)
-            end
-        end
-    end
-    local ik <const> = IN.keyring
-    local k <const> = ACK.keyring
-    if k and not redact then
-        ACK.keyring = deepmap(zero_all_contents,ACK.keyring)
-    end
-    if ik and not redact then
-        IN.keyring = deepmap(zero_all_contents, IN.keyring)
-    end
+    ZEN.keyring_heap_check()
     local _heap <const> = I.inspect({
         a_CODEC_ack = CODEC,
         b_GIVEN_in = IN,
         c_WHEN_ack = ACK,
         d_THEN_out = OUT
     },{ schema = true, process = redact and redact_heap_value or nil })
-    ACK.keyring = k
-    IN.keyring = ik
     -- Keep the compact log format for both automatic and explicit diagnostics.
     if CONF.debug.format == 'compact' and LOGFMT == 'JSON' then
         printerr('"J64 HEAP: '..OCTET.from_string(_heap):base64()..'",')
@@ -123,38 +99,28 @@ local function debug_heap_schema(redact)
 end
 
 local function debug_heap_dump()
-   local ack <const> = ACK
-   local keyring = ack.keyring
+   ZEN.keyring_heap_check()
    if CONF.debug.format == 'compact' then
-	  if keyring then
-		 ack.keyring = '(hidden)'
-	  end
 	  local tmp = "J64 HEAP: "..OCTET.to_base64(
 		 OCTET.from_string(
 			JSON.encode(
 			   {GIVEN_data = IN,
 				CODEC = CODEC,
-				WHEN = ack,
+				WHEN = ACK,
 				THEN = OUT,
 				CACHE = CACHE},
                 CONF.debug.encoding.name)))
 	  if LOGFMT == 'JSON' then tmp = '"'..tmp..'",' end
 	  printerr(tmp)
    else -- CONF.debug.format == 'log'
-	  -- ack.keyring = '(hidden)'
-	  if keyring then
-          I.inspect({KEYRING = ack.keyring}, { schema = true })
-          ack.keyring = '(hidden)'
-	  end
       I.inspect({a_GIVEN_in = IN,
-                 c_WHEN_ack = ack,
+                 c_WHEN_ack = ACK,
                  c_CODEC_ack = CODEC,
                  c_CACHE_ack = CACHE,
                  d_THEN_out = OUT},
           { schema = true }
       )
    end
-   ack.keyring = keyring
 end
 
 

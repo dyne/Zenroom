@@ -409,6 +409,18 @@ int mayo_keypair_compact(const mayo_params_t *p, unsigned char *cpk,
  * @return int status code
  */
 #define mayo_derive_cpk MAYO_NAMESPACE(mayo_derive_cpk)
+#define mayo_public_workspace_bytes MAYO_NAMESPACE(mayo_public_workspace_bytes)
+#define mayo_sign_workspace_bytes MAYO_NAMESPACE(mayo_sign_workspace_bytes)
+#define mayo_derive_cpk_workspace MAYO_NAMESPACE(mayo_derive_cpk_workspace)
+#define mayo_sign_workspace MAYO_NAMESPACE(mayo_sign_workspace)
+size_t mayo_public_workspace_bytes(void);
+size_t mayo_sign_workspace_bytes(void);
+int mayo_derive_cpk_workspace(const mayo_params_t *p, unsigned char *pk,
+			      const unsigned char *sk, void *workspace);
+int mayo_sign_workspace(const mayo_params_t *p, unsigned char *sig, size_t *siglen,
+	const unsigned char *message, size_t mlen, const unsigned char *sk,
+	const unsigned char *randomizer, void *workspace);
+
 int mayo_derive_cpk(const mayo_params_t *p, unsigned char *cpk, 
 						const unsigned char *csk);
 

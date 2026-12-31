@@ -508,6 +508,8 @@ extern int AES_init(amcl_aes *A,int m,int n,char *k,char *iv);
 	@param b is an array of 16 plaintext bytes, on exit becomes ciphertext
  */
 extern void AES_ecb_encrypt(amcl_aes *A,uchar * b);
+extern int AMCL_(AES_INIT_WORKSPACE)(amcl_aes *A,int mode,int nk,char *key,char *iv,unsign32 work[8]);
+extern void AMCL_(AES_ECB_ENCRYPT_WORKSPACE)(amcl_aes *A,uchar *b,unsign32 work[8]);
 /**	@brief Decrypt a single 16 byte block in ECB mode
  *
 	@param A an instance of the AMCL_AES
@@ -595,6 +597,7 @@ extern int GCM_add_plain(gcm *G,char *c,char *p,int n);
 	@param n the number of bytes in the ciphertext
  */
 extern int GCM_add_cipher(gcm *G,char *p,char *c,int n);
+extern int AMCL_(GCM_AUTH_CIPHERTEXT)(gcm *g,char *cipher,int len);
 /**	@brief Finish off and extract authentication tag (HMAC)
  *
 	@param G is an active instance AES-GCM

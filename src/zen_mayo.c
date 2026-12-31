@@ -2,6 +2,7 @@
 #include <zen_error.h>
 #include <lua_functions.h>
 #include <zen_octet.h>
+#include <zen_keyring_guard.h>
 
 // MAYO parameters and build configuration
 #define MAYO_VARIANT MAYO_5
@@ -9,6 +10,60 @@
 
 #include "api.h"
 #include "mayo.h"
+
+struct mayo_guarded_key {
+	zenroom_t *vm;
+	const octet *message;
+	octet *output;
+	bool appended;
+};
+
+static bool mayo_use_guarded_key(void *context, const unsigned char *key, size_t length,
+				 const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct mayo_guarded_key *args = context;
+	(void)second;
+	if(length != CRYPTO_SECRETKEYBYTES || second_len) return false;
+	unsigned char *output = (unsigned char *)args->output->val;
+	if(!args->message) {
+		if(mayo_derive_cpk_workspace(NULL, output, key, scratch) != MAYO_OK) return false;
+		args->output->len = CRYPTO_PUBLICKEYBYTES;
+		return true;
+	}
+	if(zen_rng_fill(args->vm, scratch, PARAM_salt_bytes(NULL)) != 0) return false;
+	size_t written = 0;
+	const unsigned char *message = (const unsigned char *)args->message->val;
+	const size_t mlen = args->message->len;
+	if(mayo_sign_workspace(NULL, output, &written, message, mlen, key, scratch,
+				scratch + SALT_BYTES_MAX) != MAYO_OK || written != CRYPTO_BYTES) return false;
+	if(args->appended) {
+		memcpy(output + written, message, mlen);
+		written += mlen;
+	}
+	args->output->len = written;
+	return true;
+}
+
+static int mayo_guarded_operation(lua_State *L, bool sign, bool appended) {
+	octet *message = sign ? o_arg(L, 2) : NULL;
+	if(sign && !message) return luaL_error(L, "Could not read the MAYO signing message");
+	size_t size = sign ? CRYPTO_BYTES : CRYPTO_PUBLICKEYBYTES;
+	if(appended) size += message->len;
+	octet *output = size <= MAX_OCTET ? o_new(L, size) : NULL;
+	const struct zen_keyring_operation operation = {
+		1U << ZEN_KEYRING_MAYO, ZEN_KEYRING_VALUE,
+		sign ? mayo_sign_workspace_bytes() + SALT_BYTES_MAX : mayo_public_workspace_bytes(),
+		mayo_use_guarded_key
+	};
+	enum zen_keyring_result result = ZEN_KEYRING_UNAVAILABLE;
+	if(output) {
+		struct mayo_guarded_key args = { zen_get_context(L), message, output, appended };
+		result = sign ? zen_keyring_ref_run(L, 1, &operation, &args) :
+				zen_keyring_ref_run_public(L, 1, &operation, &args);
+	}
+	o_free(L, message);
+	if(result != ZEN_KEYRING_OK) return luaL_error(L, "Guarded MAYO operation failed (%d)", result);
+	return 1;
+}
 
 static int zen_mayo_secgen(lua_State *L) {
 	BEGIN();
@@ -21,6 +76,7 @@ static int zen_mayo_secgen(lua_State *L) {
 }
 
 static int zen_mayo_pubgen(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return mayo_guarded_operation(L, false, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	octet *pk = NULL;
@@ -66,6 +122,7 @@ end:
 // }
 
 static int zen_mayo_sign(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return mayo_guarded_operation(L, true, false);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL;
@@ -106,6 +163,7 @@ static int zen_mayo_signature_pubcheck(lua_State *L) {
 }
 
 static int zen_mayo_signed_message(lua_State *L) {
+	if(zen_keyring_is_ref(L, 1)) return mayo_guarded_operation(L, true, true);
 	BEGIN();
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL;

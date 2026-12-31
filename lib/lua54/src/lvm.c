@@ -289,8 +289,18 @@ static int floatforloop (StkId ra) {
 void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
                       const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
+  int heaplookup = 0;
   const TValue *tm;  /* metamethod */
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
+    if (slot == &luaH_zenheapslot) {
+      luaH_zenheapread(L, hvalue(t), key);
+      heaplookup |= hvalue(t) != G(L)->zenheapglobals;
+      slot = luaH_get(hvalue(t), key);
+      if (!isempty(slot)) {
+        setobj2s(L, val, slot);
+        return;
+      }
+    }
     if (slot == NULL) {  /* 't' is not a table? */
       lua_assert(!ttistable(t));
       tm = luaT_gettmbyobj(L, t, TM_INDEX);
@@ -308,11 +318,20 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
       /* else will try the metamethod */
     }
     if (ttisfunction(tm)) {  /* is metamethod a function? */
+      CallInfo *ci = L->ci;
+      ptrdiff_t result = savestack(L, val);
+      if (heaplookup && isLuacode(ci))
+        ci->callstatus |= CIST_ZENHEAPGET;
       luaT_callTMres(L, tm, t, key, val);  /* call it */
+      if (heaplookup) {
+        ci->callstatus &= ~CIST_ZENHEAPGET;
+        luaH_zenheapresult(L, s2v(restorestack(L, result)));
+      }
       return;
     }
     t = tm;  /* else try to access 'tm[key]' */
     if (luaV_fastget(L, t, key, slot, luaH_get)) {  /* fast track? */
+      if (heaplookup) luaH_zenheapresult(L, slot);
       setobj2s(L, val, slot);  /* done */
       return;
     }
@@ -334,6 +353,14 @@ void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
   int loop;  /* counter to avoid infinite loops */
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
     const TValue *tm;  /* '__newindex' metamethod */
+    if (slot == &luaH_zenheapslot) {
+      luaH_zenheapwrite(L, hvalue(t), key, val);
+      slot = luaH_get(hvalue(t), key);
+      if (!isempty(slot)) {
+        luaV_finishfastset(L, t, slot, val);
+        return;
+      }
+    }
     if (slot != NULL) {  /* is 't' a table? */
       Table *h = hvalue(t);  /* save 't' table */
       lua_assert(isempty(slot));  /* slot must be empty */
@@ -824,6 +851,10 @@ void luaV_finishOp (lua_State *L) {
     case OP_UNM: case OP_BNOT: case OP_LEN:
     case OP_GETTABUP: case OP_GETTABLE: case OP_GETI:
     case OP_GETFIELD: case OP_SELF: {
+      if (ci->callstatus & CIST_ZENHEAPGET) {
+        ci->callstatus &= ~CIST_ZENHEAPGET;
+        luaH_zenheapresult(L, s2v(L->top.p - 1));
+      }
       setobjs2s(L, base + GETARG_A(inst), --L->top.p);
       break;
     }
@@ -1855,6 +1886,12 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         if (TESTARG_k(i)) {
           last += GETARG_Ax(*pc) * (MAXARG_C + 1);
           pc++;
+        }
+        if (zenheapmarked(L, h)) {
+          int j;
+          savepc(L);
+          for (j = n; j > 0; j--)
+            luaH_zenheapwrite(L, h, NULL, s2v(ra + j));
         }
         if (last > luaH_realasize(h))  /* needs more space? */
           luaH_resizearray(L, h, last);  /* preallocate it at once */

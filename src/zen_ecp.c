@@ -43,6 +43,7 @@
 //  @copyright Dyne.org foundation 2017-2019
 
 
+#include <zen_keyring_guard.h>
 #include <zenroom.h>
 
 #include <zen_error.h>
@@ -672,6 +673,108 @@ end:
 
 */
 
+struct g1_keyring_workspace {
+	BIG order, scalar, other, work[6];
+	ECP point, addend, issuer_first, issuer_second;
+	ECP_BLS381_mul_workspace multiplication;
+};
+
+struct g1_keyring_operation {
+	const ecp *first, *second, *third;
+	ecp *output, *other;
+	bool inverse;
+};
+
+static bool keyring_g1_point(struct g1_keyring_workspace *work, ECP *out,
+			      const ECP *point, BIG scalar) {
+	ECP_copy(&work->point, (ECP *)point);
+	ECP_BLS381_mul_using(&work->point, work->order, &work->multiplication);
+	if(!ECP_isinf(&work->point)) return false;
+	ECP_copy(&work->point, (ECP *)point);
+	ECP_BLS381_mul_using(&work->point, scalar, &work->multiplication);
+	ECP_copy(out, &work->point);
+	return true;
+}
+
+static bool keyring_g1_multiply(void *context, const unsigned char *key, size_t length,
+			       const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct g1_keyring_operation *args = context;
+	const size_t alignment = _Alignof(struct g1_keyring_workspace);
+	struct g1_keyring_workspace *work = (struct g1_keyring_workspace *)
+		(((uintptr_t)scratch + alignment - 1) & ~(uintptr_t)(alignment - 1));
+	(void)second;
+	if(!length || length > MODBYTES || second_len) return false;
+	BIG_rcopy(work->order, CURVE_Order);
+	BIG_fromBytesLen(work->scalar, (char *)key, (int)length);
+	BIG_384_29_mod_workspace(work->scalar, work->order, work->work);
+	if(args->inverse) {
+		if(BIG_iszilch(work->scalar)) return false;
+		BIG_384_29_invmodp_workspace(work->scalar, work->scalar, work->order, work->work);
+	}
+	return keyring_g1_point(work, &args->output->val, &args->first->val, work->scalar);
+}
+
+static bool keyring_g1_issuer(void *context, const unsigned char *key, size_t length,
+			     const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct g1_keyring_operation *args = context;
+	const size_t alignment = _Alignof(struct g1_keyring_workspace);
+	struct g1_keyring_workspace *work = (struct g1_keyring_workspace *)
+		(((uintptr_t)scratch + alignment - 1) & ~(uintptr_t)(alignment - 1));
+	if(!length || length > MODBYTES || !second_len || second_len > MODBYTES) return false;
+	BIG_rcopy(work->order, CURVE_Order);
+	BIG_fromBytesLen(work->scalar, (char *)key, (int)length);
+	BIG_fromBytesLen(work->other, (char *)second, (int)second_len);
+	BIG_384_29_mod_workspace(work->scalar, work->order, work->work);
+	BIG_384_29_mod_workspace(work->other, work->order, work->work);
+	if(!keyring_g1_point(work, &work->issuer_first, &args->first->val, work->other) ||
+	   !keyring_g1_point(work, &work->issuer_second, &args->second->val, work->scalar) ||
+	   !keyring_g1_point(work, &work->addend, &args->third->val, work->other)) return false;
+	ECP_add(&work->issuer_second, &work->addend);
+	ECP_copy(&args->output->val, &work->issuer_first);
+	ECP_copy(&args->other->val, &work->issuer_second);
+	return true;
+}
+
+static int ecp_guarded_multiply(lua_State *L) {
+	if(!zen_keyring_is_ref(L, 2)) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const bool inverse = lua_toboolean(L, 3);
+	const unsigned int allowed = inverse ? (1U << ZEN_KEYRING_PVSS) :
+		((1U << ZEN_KEYRING_PVSS) | (1U << ZEN_KEYRING_CREDENTIAL) | (1U << ZEN_KEYRING_REFLOW));
+	const struct zen_keyring_operation operation = {
+		allowed, ZEN_KEYRING_VALUE,
+		sizeof(struct g1_keyring_workspace) + _Alignof(struct g1_keyring_workspace) - 1, keyring_g1_multiply
+	};
+	const ecp *point = luaL_checkudata(L, 1, "zenroom.ecp");
+	struct g1_keyring_operation args = { .first = point, .output = ecp_new(L), .inverse = inverse };
+	if(zen_keyring_ref_run(L, 2, &operation, &args) != ZEN_KEYRING_OK)
+		return luaL_error(L, "Guarded G1 multiplication failed");
+	return 1;
+}
+
+static int ecp_guarded_issuer(lua_State *L) {
+	if(!zen_keyring_is_ref(L, 1)) {
+		lua_pushnil(L);
+		return 1;
+	}
+	static const struct zen_keyring_operation operation = {
+		1U << ZEN_KEYRING_ISSUER, ZEN_KEYRING_ISSUER_PAIR,
+		sizeof(struct g1_keyring_workspace) + _Alignof(struct g1_keyring_workspace) - 1, keyring_g1_issuer
+	};
+	struct g1_keyring_operation args = {
+		.first = luaL_checkudata(L, 2, "zenroom.ecp"),
+		.second = luaL_checkudata(L, 3, "zenroom.ecp"),
+		.third = luaL_checkudata(L, 4, "zenroom.ecp")
+	};
+	args.output = ecp_new(L);
+	args.other = ecp_new(L);
+	if(zen_keyring_ref_run(L, 1, &operation, &args) != ZEN_KEYRING_OK)
+		return luaL_error(L, "Guarded issuer signing operation failed");
+	return 2;
+}
+
 static int ecp_mul(lua_State *L) {
 	BEGIN();
 	char *failed_msg = NULL;
@@ -922,6 +1025,8 @@ int luaopen_ecp(lua_State *L) {
 		{"isinf", ecp_isinf},
 		{"order", ecp_order},
 		{"mapit", ecp_mapit},
+		{"guarded_multiply", ecp_guarded_multiply},
+		{"guarded_issuer", ecp_guarded_issuer},
 		{"generator", ecp_generator},
 		{"G", ecp_generator},
 		{"add", ecp_add},

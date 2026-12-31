@@ -22,7 +22,9 @@ enum zen_keyring_type {
 
 enum {
 	ZEN_KEYRING_BLOCK_COUNT = ZEN_KEYRING_TYPE_COUNT + 2,
-	ZEN_KEYRING_BLOCK_SIZE = 4096 /* Next power of two above ML-DSA-44's 2560 bytes. */
+	ZEN_KEYRING_BLOCK_SIZE = 4096, /* Next power of two above ML-DSA-44's 2560 bytes. */
+	ZEN_KEYRING_MAX_WORKSPACE = 65536,
+	ZEN_KEYRING_MAX_CONSUMER_WORKSPACE = 2 * 1024 * 1024
 };
 
 enum zen_keyring_result {
@@ -40,12 +42,93 @@ enum zen_keyring_result {
 	ZEN_KEYRING_DENIED
 };
 
+struct zen_keyring_identity;
+
+/* A native producer publishes a complete slot in one synchronous write.
+ * The callback must not reenter Lua, retain pointers or exit non-locally. */
+struct zen_keyring_generator {
+	enum zen_keyring_type type;
+	size_t first, second, scratch;
+	bool (*write)(void *, unsigned char *, unsigned char *, unsigned char *);
+};
+
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_generate(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, const char *scope,
+	const struct zen_keyring_generator *generator, void *context);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_generate_sized(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, const char *scope,
+	const struct zen_keyring_generator *generator, size_t *written, void *context);
+
 enum zen_keyring_part {
 	ZEN_KEYRING_VALUE,
 	ZEN_KEYRING_ISSUER_X,
 	ZEN_KEYRING_ISSUER_Y,
-	ZEN_KEYRING_ISSUER_PAIR
+	ZEN_KEYRING_ISSUER_PAIR,
+	ZEN_KEYRING_KEM_RESULT
 };
+
+/* A trusted native adapter owns each operation and the types it accepts.
+ * A borrow and its workspace are valid only until run returns. The operation
+ * must not enter Lua, retain either pointer, or exit non-locally. */
+struct zen_keyring_operation {
+	unsigned int types;
+	enum zen_keyring_part part;
+	size_t workspace;
+	bool (*run)(void *, const unsigned char *, size_t,
+		    const unsigned char *, size_t, unsigned char *);
+};
+
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_run_operation(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, unsigned int route,
+	enum zen_keyring_type type, const struct zen_keyring_operation *operation,
+	void *context);
+
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_run_public_source(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, unsigned int route,
+	enum zen_keyring_type type, size_t index, const struct zen_keyring_operation *operation,
+	void *context);
+
+enum { ZEN_KEM_SECRET_BYTES = 32, ZEN_KEM_RESULT_CAPACITY = 16 };
+
+struct zen_keyring_kem_operation {
+	enum zen_keyring_type type;
+	size_t workspace;
+	bool (*run)(void *, const unsigned char *, size_t, unsigned char *, unsigned char *);
+};
+
+struct zen_keyring_kem_ref {
+	unsigned int route, index;
+	enum zen_keyring_type type;
+};
+
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_run_kem(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, unsigned int route,
+	const struct zen_keyring_kem_operation *operation, void *context, unsigned int *index);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_bind_kem(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, const struct zen_keyring_kem_ref *ref,
+	const char *actor, const char *name);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_find_kem(
+	const zenroom_t *Z, const struct zen_keyring_identity *identity, const char *actor, const char *name,
+	struct zen_keyring_kem_ref *ref);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_compare_kem(
+	const zenroom_t *Z, const struct zen_keyring_identity *identity, const struct zen_keyring_kem_ref *first,
+	const struct zen_keyring_identity *other_identity, const struct zen_keyring_kem_ref *second,
+	const unsigned char *expected, size_t length, bool *equal);
+
+enum { ZEN_FSP_SESSION_BYTES = 256 };
+
+struct zen_keyring_bound_ref;
+
+struct zen_keyring_fsp_operation {
+	size_t workspace;
+	bool cache_session;
+	bool (*run)(void *, const unsigned char *, size_t, const unsigned char *, unsigned char *);
+};
+
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_run_fsp(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, unsigned int route,
+	const struct zen_keyring_bound_ref *supplied,
+	const struct zen_keyring_fsp_operation *operation, void *context);
 
 enum zen_keyring_boundary {
 	ZEN_KEYRING_REQUEST,
@@ -80,9 +163,25 @@ HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_store_check(
 	const zenroom_t *Z, const struct zen_keyring_identity *identity,
 	const struct zen_keyring_authority *authority,
 	enum zen_keyring_type type, enum zen_keyring_part part);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_initialize(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, const char *scope, bool fresh);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_retire_current(
+	zenroom_t *Z, const struct zen_keyring_identity *identity, const char *scope,
+	enum zen_keyring_type type);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_current_check(
+	const zenroom_t *Z, const struct zen_keyring_identity *identity, const char *scope,
+	enum zen_keyring_type type, enum zen_keyring_part part, unsigned int *route);
+HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_route_check(
+	const zenroom_t *Z, const struct zen_keyring_identity *identity, unsigned int route,
+	const struct zen_keyring_authority *authority, enum zen_keyring_type type,
+	enum zen_keyring_part part);
 
 /* Cortex can start a VM without a pool because it has no OS entropy source. */
 HEDLEY_PRIVATE bool zen_keyring_pool_setup(zenroom_t *Z);
 HEDLEY_PRIVATE void zen_keyring_pool_release(zenroom_t *Z);
+#ifdef ARCH_LINUX
+HEDLEY_PRIVATE bool zen_keyring_prepare_isolated_child(zenroom_t *Z);
+HEDLEY_PRIVATE void zen_keyring_wipe_isolated_child(zenroom_t *Z);
+#endif
 
 #endif

@@ -36,6 +36,32 @@
 #define P_EXCESS_WWW(a) (((a[NLEN_XXX-1])>>(P_TBITS_WWW))+1) /**< TODO */
 #define P_FEXCESS_WWW ((chunk)1<<(BASEBITS_XXX*NLEN_XXX-P_MBITS_WWW-1)) /**< TODO */
 
+/* Private-key generation scratch. n must be at most FFLEN_WWW. */
+typedef struct
+{
+    BIG_XXX arithmetic[6*FFLEN_WWW];
+    BIG_XXX prime[4*FFLEN_WWW];
+    BIG_XXX power[2*FFLEN_WWW];
+    BIG_XXX limb_inverse[4];
+    DBIG_XXX limb_reduce[3];
+    BIG_XXX_product_workspace product;
+} FF_WWW_key_workspace;
+
+extern void FF_WWW_toOctet_consume(octet *out,BIG_XXX *x,int n);
+extern void FF_WWW_key_mul(BIG_XXX *out,BIG_XXX *x,BIG_XXX *y,int n,FF_WWW_key_workspace *work);
+extern void FF_WWW_key_random(BIG_XXX *x,csprng *rng,int n,FF_WWW_key_workspace *work);
+extern int FF_WWW_key_cfactor(BIG_XXX *x,sign32 small_factor,int n,FF_WWW_key_workspace *work);
+extern int FF_WWW_key_prime(BIG_XXX *x,csprng *rng,int n,FF_WWW_key_workspace *work);
+extern void FF_WWW_key_invmodp(BIG_XXX *out,BIG_XXX *x,BIG_XXX *modulus,int n,
+                              FF_WWW_key_workspace *work);
+
+extern int FF_WWW_key_invmodp_checked(BIG_XXX *out,BIG_XXX *x,BIG_XXX *modulus,int n,
+                                     FF_WWW_key_workspace *work);
+
+extern void FF_WWW_key_skpow(BIG_XXX *out,BIG_XXX *x,BIG_XXX *e,BIG_XXX *modulus,int n,int en,
+                              FF_WWW_key_workspace *work);
+extern void FF_WWW_key_dmod(BIG_XXX *out,BIG_XXX *x,BIG_XXX *modulus,int n,
+                             FF_WWW_key_workspace *work);
 
 /* Finite Field Prototypes */
 /**	@brief Copy one FF element of given length to another

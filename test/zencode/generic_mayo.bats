@@ -37,18 +37,8 @@ EOF
     save_output bob_pubkey.json
 }
 
-@test "check that secret key doesn't changes on pubkey generation" {
-    cat << EOF | zexe keygen_immutable.zen
-Scenario mayo
-Given I am known as 'Carl'
-When I create the mayo key
-and I copy the 'mayo' from 'keyring' to 'mayo before'
-and I create the mayo public key
-and I copy the 'mayo' from 'keyring' to 'mayo after'
-and I verify 'mayo before' is equal to 'mayo after'
-Then print 'mayo before' as 'hex'
-and print 'mayo after' as 'hex'
-EOF
+@test "public key generation preserves the guarded slot" {
+    assert_guarded_key_immutable mayo "mayo" keygen_immutable.zen
 }
 
 @test "Alice signs a message" {

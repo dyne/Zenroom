@@ -170,5 +170,8 @@ void sha512_inc_ctx_release(sha512ctx *state);
  * All-in-one sha512 function
  */
 void sha512(uint8_t *out, const uint8_t *in, size_t inlen);
+void sha512_workspace(uint8_t *out, const uint8_t *in, size_t inlen,
+                      uint8_t state[PQC_SHA512CTX_BYTES], uint8_t padding[256], uint64_t working[8]);
+
 
 #endif

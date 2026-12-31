@@ -36,6 +36,7 @@
 #include <zenroom.h>
 #include <zen_error.h>
 #include <zen_secp.h>
+#include <zen_keyring_guard.h>
 #include <lua_functions.h>
 
 #include <string.h>
@@ -683,6 +684,132 @@ static int secp_destroy(lua_State *L) {
 
 /* --- BIP-340 Schnorr helpers --- */
 
+struct bip340_guarded_workspace {
+	hash256 hash;
+	char tag[32], digest[32], t[32], public_x[32], nonce_x[32];
+	BIG_256_28 d, nonce, order, x, y, challenge, response, work[6];
+	DBIG_256_28 reduce[3];
+	ECP_SECP256K1 point;
+	ECP_SECP256K1_mul_workspace multiplication;
+};
+
+struct bip340_guarded_operation {
+	const octet *message, *aux;
+	octet *output;
+};
+
+static void bip340_hash_begin(struct bip340_guarded_workspace *work, const char *tag) {
+	HASH256_init(&work->hash);
+	for(size_t i = 0; tag[i]; i++) HASH256_process(&work->hash, (unsigned char)tag[i]);
+	HASH256_hash(&work->hash, work->tag);
+	HASH256_init(&work->hash);
+	for(size_t copy = 0; copy < 2; copy++) {
+		for(size_t i = 0; i < sizeof work->tag; i++)
+			HASH256_process(&work->hash, (unsigned char)work->tag[i]);
+	}
+}
+
+static void bip340_hash_feed(struct bip340_guarded_workspace *work, const char *bytes, size_t length) {
+	for(size_t i = 0; i < length; i++) HASH256_process(&work->hash, (unsigned char)bytes[i]);
+}
+
+static void bip340_guarded_point(struct bip340_guarded_workspace *work, BIG_256_28 scalar, char *out) {
+	ECP_SECP256K1_generator(&work->point);
+	ECP_SECP256K1_mul_using(&work->point, scalar, &work->multiplication);
+	ECP_SECP256K1_get(work->x, work->y, &work->point);
+	if(BIG_256_28_parity(work->y)) {
+		BIG_256_28_sub(scalar, work->order, scalar);
+		BIG_256_28_norm(scalar);
+	}
+	BIG_256_28_toBytes_consume(out, work->x);
+}
+
+static bool bip340_guarded_run(void *context, const unsigned char *key, size_t length,
+			       const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	const struct bip340_guarded_operation *args = context;
+	const size_t alignment = _Alignof(struct bip340_guarded_workspace);
+	struct bip340_guarded_workspace *work = (struct bip340_guarded_workspace *)
+		(((uintptr_t)scratch + alignment - 1) & ~(uintptr_t)(alignment - 1));
+	(void)second;
+	if(length != MODBYTES_256_28 || second_len) return false;
+	BIG_256_28_fromBytesLen(work->d, (char *)key, (int)length);
+	BIG_256_28_rcopy(work->order, CURVE_Order_SECP256K1);
+	if(BIG_256_28_iszilch(work->d) || BIG_256_28_comp(work->d, work->order) >= 0) return false;
+	bip340_guarded_point(work, work->d, work->public_x);
+	if(!args->message) {
+		memcpy(args->output->val, work->public_x, sizeof work->public_x);
+		args->output->len = sizeof work->public_x;
+		return true;
+	}
+
+	static const char zero_aux[32] = {0};
+	bip340_hash_begin(work, "BIP0340/aux");
+	bip340_hash_feed(work, args->aux ? args->aux->val : zero_aux, sizeof zero_aux);
+	HASH256_hash(&work->hash, work->digest);
+	BIG_256_28_copy(work->work[0], work->d);
+	BIG_256_28_toBytes_consume(work->t, work->work[0]);
+	for(size_t i = 0; i < sizeof work->t; i++) work->t[i] ^= work->digest[i];
+
+	bip340_hash_begin(work, "BIP0340/nonce");
+	bip340_hash_feed(work, work->t, sizeof work->t);
+	bip340_hash_feed(work, work->public_x, sizeof work->public_x);
+	bip340_hash_feed(work, args->message->val, args->message->len);
+	HASH256_hash(&work->hash, work->digest);
+	BIG_256_28_fromBytesLen(work->nonce, work->digest, sizeof work->digest);
+	BIG_256_28_mod_workspace(work->nonce, work->order, work->work);
+	if(BIG_256_28_iszilch(work->nonce)) return false;
+	bip340_guarded_point(work, work->nonce, work->nonce_x);
+
+	bip340_hash_begin(work, "BIP0340/challenge");
+	bip340_hash_feed(work, work->nonce_x, sizeof work->nonce_x);
+	bip340_hash_feed(work, work->public_x, sizeof work->public_x);
+	bip340_hash_feed(work, args->message->val, args->message->len);
+	HASH256_hash(&work->hash, work->digest);
+	BIG_256_28_fromBytesLen(work->challenge, work->digest, sizeof work->digest);
+	BIG_256_28_modmul_workspace(work->response, work->challenge, work->d, work->order,
+				    work->work, work->reduce);
+	BIG_256_28_add(work->response, work->response, work->nonce);
+	BIG_256_28_mod_workspace(work->response, work->order, work->work);
+
+	memcpy(args->output->val, work->nonce_x, sizeof work->nonce_x);
+	BIG_256_28_toBytes_consume(args->output->val + sizeof work->nonce_x, work->response);
+	args->output->len = 2 * MODBYTES_256_28;
+	return true;
+}
+
+static int lua_bip340_guarded(lua_State *L, bool sign) {
+	if(!zen_keyring_is_ref(L, 1)) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const octet *message = sign ? o_arg(L, 2) : NULL;
+	const octet *aux = sign && !lua_isnoneornil(L, 3) ? o_arg(L, 3) : NULL;
+	if(sign && (!message || (!lua_isnoneornil(L, 3) && (!aux || aux->len != MODBYTES_256_28)))) {
+		o_free(L, message);
+		o_free(L, aux);
+		return luaL_error(L, "Invalid guarded BIP-340 signing input");
+	}
+	octet *output = o_new(L, sign ? 2 * MODBYTES_256_28 : MODBYTES_256_28);
+	static const struct zen_keyring_operation operation = {
+		1U << ZEN_KEYRING_SCHNORR, ZEN_KEYRING_VALUE,
+		sizeof(struct bip340_guarded_workspace) + _Alignof(struct bip340_guarded_workspace) - 1,
+		bip340_guarded_run
+	};
+	enum zen_keyring_result result = ZEN_KEYRING_UNAVAILABLE;
+	if(output) {
+		struct bip340_guarded_operation args = { message, aux, output };
+		result = sign ? zen_keyring_ref_run(L, 1, &operation, &args) :
+				zen_keyring_ref_run_public(L, 1, &operation, &args);
+	}
+	o_free(L, aux);
+	o_free(L, message);
+	if(result != ZEN_KEYRING_OK) return luaL_error(L, "Guarded BIP-340 operation failed (%d)", result);
+	return 1;
+}
+
+static int lua_bip340_guarded_public(lua_State *L) { return lua_bip340_guarded(L, false); }
+static int lua_bip340_guarded_sign(lua_State *L) { return lua_bip340_guarded(L, true); }
+
 int secp_bip340_seckey_valid(const octet *o) {
 	if (!o || o->len != SECP_BYTES) return 0;
 	BIG_256_28 d, order, zero;
@@ -999,6 +1126,8 @@ int luaopen_secp(lua_State *L) {
 		{"G", secp_generator},
 		{"bip340_seckey_valid", lua_bip340_seckey_valid},
 		{"bip340_tagged_hash", lua_bip340_tagged_hash},
+		{"bip340_guarded_public", lua_bip340_guarded_public},
+		{"bip340_guarded_sign", lua_bip340_guarded_sign},
 		{"bip340_lift_x", lua_bip340_lift_x},
 		{"bip340_scalar_add", lua_bip340_scalar_add},
 		{"bip340_scalar_mul", lua_bip340_scalar_mul},

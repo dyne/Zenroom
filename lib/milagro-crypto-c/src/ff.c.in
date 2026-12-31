@@ -19,6 +19,7 @@ under the License.
 
 /* AMCL basic functions for Large Finite Field support */
 
+#include "operation_scratch.h"
 #include "ff_WWW.h"
 
 /* x=y */
@@ -214,11 +215,11 @@ static void FF_WWW_rnorm(BIG_XXX z[],int zp,int n)
     {
         carry=BIG_XXX_norm(z[zp+i]);
 
-        z[zp+i][NLEN_XXX-1]^=carry<<P_TBITS_WWW; /* remove it */
+        z[zp+i][NLEN_XXX-1]^=(chunk)((unsign64)carry<<P_TBITS_WWW); /* remove it */
         z[zp+i+1][0]+=carry;
     }
     carry=BIG_XXX_norm(z[zp+n-1]);
-    if (trunc) z[zp+n-1][NLEN_XXX-1]^=carry<<P_TBITS_WWW;
+    if (trunc) z[zp+n-1][NLEN_XXX-1]^=(chunk)((unsign64)carry<<P_TBITS_WWW);
 }
 
 void FF_WWW_norm(BIG_XXX z[],int n)
@@ -287,6 +288,13 @@ void FF_WWW_toOctet(octet *w,BIG_XXX x[],int n)
     }
 }
 
+void FF_WWW_toOctet_consume(octet *w,BIG_XXX x[],int n)
+{
+    w->len=n*MODBYTES_XXX;
+    for (int i=0; i<n; i++)
+        BIG_XXX_toBytes_consume(&(w->val[(n-i-1)*MODBYTES_XXX]),x[i]);
+}
+
 void FF_WWW_fromOctet(BIG_XXX x[],octet *w,int n)
 {
     int i;
@@ -306,14 +314,15 @@ static void FF_WWW_cswap(BIG_XXX a[],BIG_XXX b[],int d,int n)
 }
 
 /* z=x*y, t is workspace */
-static void FF_WWW_karmul(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX y[],int yp,BIG_XXX t[],int tp,int n)
+static void FF_WWW_karmul(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX y[],int yp,
+                         BIG_XXX t[],int tp,int n,BIG_XXX_product_workspace *product)
 {
     int nd2;
     if (n==1)
     {
         BIG_XXX_norm(x[xp]);
         BIG_XXX_norm(y[yp]);
-        BIG_XXX_mul(t[tp],x[xp],y[yp]);
+        BIG_XXX_mul_workspace(t[tp],x[xp],y[yp],product);
         BIG_XXX_split(z[zp+1],z[zp],t[tp],BIGBITS_XXX);
         return;
     }
@@ -324,16 +333,17 @@ static void FF_WWW_karmul(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX y[],int 
 
     FF_WWW_radd(z,zp+nd2,y,yp,y,yp+nd2,nd2);
     FF_WWW_rnorm(z,zp+nd2,nd2);
-    FF_WWW_karmul(t,tp,z,zp,z,zp+nd2,t,tp+n,nd2);
-    FF_WWW_karmul(z,zp,x,xp,y,yp,t,tp+n,nd2);
-    FF_WWW_karmul(z,zp+n,x,xp+nd2,y,yp+nd2,t,tp+n,nd2);
+    FF_WWW_karmul(t,tp,z,zp,z,zp+nd2,t,tp+n,nd2,product);
+    FF_WWW_karmul(z,zp,x,xp,y,yp,t,tp+n,nd2,product);
+    FF_WWW_karmul(z,zp+n,x,xp+nd2,y,yp+nd2,t,tp+n,nd2,product);
     FF_WWW_rdec(t,tp,z,zp,n);
     FF_WWW_rdec(t,tp,z,zp+n,n);
     FF_WWW_rinc(z,zp+nd2,t,tp,n);
     FF_WWW_rnorm(z,zp,2*n);
 }
 
-static void FF_WWW_karsqr(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX t[],int tp,int n)
+static void FF_WWW_karsqr(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX t[],int tp,int n,
+                         BIG_XXX_product_workspace *product)
 {
     int nd2;
     if (n==1)
@@ -344,16 +354,17 @@ static void FF_WWW_karsqr(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX t[],int 
         return;
     }
     nd2=n/2;
-    FF_WWW_karsqr(z,zp,x,xp,t,tp+n,nd2);
-    FF_WWW_karsqr(z,zp+n,x,xp+nd2,t,tp+n,nd2);
-    FF_WWW_karmul(t,tp,x,xp,x,xp+nd2,t,tp+n,nd2);
+    FF_WWW_karsqr(z,zp,x,xp,t,tp+n,nd2,product);
+    FF_WWW_karsqr(z,zp+n,x,xp+nd2,t,tp+n,nd2,product);
+    FF_WWW_karmul(t,tp,x,xp,x,xp+nd2,t,tp+n,nd2,product);
     FF_WWW_rinc(z,zp+nd2,t,tp,n);
     FF_WWW_rinc(z,zp+nd2,t,tp,n);
 
     FF_WWW_rnorm(z,zp+nd2,n);  /* was FF_rnorm(z,zp,2*n)  */
 }
 
-static void FF_WWW_karmul_lower(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX y[],int yp,BIG_XXX t[],int tp,int n)
+static void FF_WWW_karmul_lower(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX y[],int yp,
+                               BIG_XXX t[],int tp,int n,BIG_XXX_product_workspace *product)
 {
     /* Calculates Least Significant bottom half of x*y */
     int nd2;
@@ -366,15 +377,16 @@ static void FF_WWW_karmul_lower(BIG_XXX z[],int zp,BIG_XXX x[],int xp,BIG_XXX y[
         return;
     }
     nd2=n/2;
-    FF_WWW_karmul(z,zp,x,xp,y,yp,t,tp+n,nd2);
-    FF_WWW_karmul_lower(t,tp,x,xp+nd2,y,yp,t,tp+n,nd2);
+    FF_WWW_karmul(z,zp,x,xp,y,yp,t,tp+n,nd2,product);
+    FF_WWW_karmul_lower(t,tp,x,xp+nd2,y,yp,t,tp+n,nd2,product);
     FF_WWW_rinc(z,zp+nd2,t,tp,nd2);
-    FF_WWW_karmul_lower(t,tp,x,xp,y,yp+nd2,t,tp+n,nd2);
+    FF_WWW_karmul_lower(t,tp,x,xp,y,yp+nd2,t,tp+n,nd2,product);
     FF_WWW_rinc(z,zp+nd2,t,tp,nd2);
     FF_WWW_rnorm(z,zp+nd2,-nd2);  /* truncate it */
 }
 
-static void FF_WWW_karmul_upper(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],BIG_XXX t[],int n)
+static void FF_WWW_karmul_upper(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],BIG_XXX t[],int n,
+                               BIG_XXX_product_workspace *product)
 {
     /* Calculates Most Significant upper half of x*y, given lower part */
     int nd2;
@@ -385,8 +397,8 @@ static void FF_WWW_karmul_upper(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],BIG_XXX t[],
     FF_WWW_rnorm(z,n,nd2);
     FF_WWW_rnorm(z,n+nd2,nd2);
 
-    FF_WWW_karmul(t,0,z,n+nd2,z,n,t,n,nd2);  /* t = (a0+a1)(b0+b1) */
-    FF_WWW_karmul(z,n,x,nd2,y,nd2,t,n,nd2); /* z[n]= a1*b1 */
+    FF_WWW_karmul(t,0,z,n+nd2,z,n,t,n,nd2,product);  /* t = (a0+a1)(b0+b1) */
+    FF_WWW_karmul(z,n,x,nd2,y,nd2,t,n,nd2,product); /* z[n]= a1*b1 */
     /* z[0-nd2]=l(a0b0) z[nd2-n]= h(a0b0)+l(t)-l(a0b0)-l(a1b1) */
     FF_WWW_rdec(t,0,z,n,n);              /* t=t-a1b1  */
     FF_WWW_rinc(z,nd2,z,0,nd2);   /* z[nd2-n]+=l(a0b0) = h(a0b0)+l(t)-l(a1b1)  */
@@ -401,23 +413,21 @@ static void FF_WWW_karmul_upper(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],BIG_XXX t[],
 /* z=x*y */
 void FF_WWW_mul(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],int n)
 {
+    AMCL_SCRATCH_FRAME;
 #ifndef C99
-    BIG_XXX t[2*FFLEN_WWW];
+    typedef BIG_XXX scratch_t_array[2*FFLEN_WWW];
+    AMCL_SCRATCH_TEMP(scratch_t_array, t);
 #else
-    BIG_XXX t[2*n];
+    typedef BIG_XXX scratch_t_array[2*n];
+    AMCL_SCRATCH_TEMP(scratch_t_array, t);
 #endif
-    FF_WWW_karmul(z,0,x,0,y,0,t,0,n);
+    BIG_XXX_product_workspace product;
+    FF_WWW_karmul(z,0,x,0,y,0,(*t),0,n,&product);
 }
 
-/* return low part of product */
-static void FF_WWW_lmul(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],int n)
+void FF_WWW_key_mul(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],int n,FF_WWW_key_workspace *work)
 {
-#ifndef C99
-    BIG_XXX t[2*FFLEN_WWW];
-#else
-    BIG_XXX t[2*n];
-#endif
-    FF_WWW_karmul_lower(z,0,x,0,y,0,t,0,n);
+    FF_WWW_karmul(z,0,x,0,y,0,work->arithmetic,0,n,&work->product);
 }
 
 /* Set b=b mod c */
@@ -455,24 +465,19 @@ void FF_WWW_sqr(BIG_XXX z[],BIG_XXX x[],int n)
 #else
     BIG_XXX t[2*n];
 #endif
-    FF_WWW_karsqr(z,0,x,0,t,0,n);
+    BIG_XXX_product_workspace product;
+    FF_WWW_karsqr(z,0,x,0,t,0,n,&product);
 }
 
 /* r=t mod modulus, N is modulus, ND is Montgomery Constant */
-static void FF_WWW_reduce(BIG_XXX r[],BIG_XXX T[],BIG_XXX N[],BIG_XXX ND[],int n)
+static void FF_WWW_reduce_workspace(BIG_XXX r[],BIG_XXX T[],BIG_XXX N[],BIG_XXX ND[],int n,
+        BIG_XXX t[],BIG_XXX m[],BIG_XXX_product_workspace *product)
 {
     /* fast karatsuba Montgomery reduction */
-#ifndef C99
-    BIG_XXX t[2*FFLEN_WWW];
-    BIG_XXX m[FFLEN_WWW];
-#else
-    BIG_XXX t[2*n];
-    BIG_XXX m[n];
-#endif
     FF_WWW_sducopy(r,T,n);  /* keep top half of T */
-    FF_WWW_karmul_lower(m,0,T,0,ND,0,t,0,n);  /* m=T.(1/N) mod R */
+    FF_WWW_karmul_lower(m,0,T,0,ND,0,t,0,n,product);  /* m=T.(1/N) mod R */
 
-    FF_WWW_karmul_upper(T,N,m,t,n);  /* T=mN */
+    FF_WWW_karmul_upper(T,N,m,t,n,product);  /* T=mN */
     FF_WWW_sducopy(m,T,n);
 
     FF_WWW_add(r,r,N,n);
@@ -484,16 +489,10 @@ static void FF_WWW_reduce(BIG_XXX r[],BIG_XXX T[],BIG_XXX N[],BIG_XXX ND[],int n
 /* Set r=a mod b */
 /* a is of length - 2*n */
 /* r,b is of length - n */
-void FF_WWW_dmod(BIG_XXX r[],BIG_XXX a[],BIG_XXX b[],int n)
+static void FF_WWW_dmod_workspace(BIG_XXX r[],BIG_XXX a[],BIG_XXX b[],int n,BIG_XXX work[])
 {
     int k;
-#ifndef C99
-    BIG_XXX m[2*FFLEN_WWW];
-    BIG_XXX x[2*FFLEN_WWW];
-#else
-    BIG_XXX m[2*n];
-    BIG_XXX x[2*n];
-#endif
+    BIG_XXX *m=work,*x=work+2*n;
     FF_WWW_copy(x,a,2*n);
     FF_WWW_norm(x,2*n);
     FF_WWW_dsucopy(m,b,n);
@@ -521,15 +520,22 @@ void FF_WWW_dmod(BIG_XXX r[],BIG_XXX a[],BIG_XXX b[],int n)
     FF_WWW_mod(r,b,n);
 }
 
-/* Set r=1/a mod p. Binary method - a<p on entry */
-
-void FF_WWW_invmodp(BIG_XXX r[],BIG_XXX a[],BIG_XXX p[],int n)
+void FF_WWW_dmod(BIG_XXX r[],BIG_XXX a[],BIG_XXX b[],int n)
 {
 #ifndef C99
-    BIG_XXX u[FFLEN_WWW],v[FFLEN_WWW],x1[FFLEN_WWW],x2[FFLEN_WWW],t[FFLEN_WWW],one[FFLEN_WWW];
+    BIG_XXX work[4*FFLEN_WWW];
 #else
-    BIG_XXX u[n],v[n],x1[n],x2[n],t[n],one[n];
+    BIG_XXX work[4*n];
 #endif
+    FF_WWW_dmod_workspace(r,a,b,n,work);
+}
+
+/* Set r=1/a mod p. Binary method - a<p on entry */
+
+static int FF_WWW_invmodp_workspace(BIG_XXX r[],BIG_XXX a[],BIG_XXX p[],int n,BIG_XXX work[])
+{
+    BIG_XXX *u=work,*v=u+n,*x1=v+n,*x2=x1+n,*t=x2+n,*one=t+n;
+    if (FF_WWW_iszilch(a,n) || FF_WWW_iszilch(p,n)) return 0;
     FF_WWW_copy(u,a,n);
     FF_WWW_copy(v,p,n);
     FF_WWW_one(one,n);
@@ -539,6 +545,7 @@ void FF_WWW_invmodp(BIG_XXX r[],BIG_XXX a[],BIG_XXX p[],int n)
     // reduce n in here as well!
     while (FF_WWW_comp(u,one,n)!=0 && FF_WWW_comp(v,one,n)!=0)
     {
+        if (FF_WWW_iszilch(u,n) || FF_WWW_iszilch(v,n)) return 0;
         while (FF_WWW_parity(u)==0)
         {
             FF_WWW_shr(u,n);
@@ -589,60 +596,83 @@ void FF_WWW_invmodp(BIG_XXX r[],BIG_XXX a[],BIG_XXX p[],int n)
         FF_WWW_copy(r,x1,n);
     else
         FF_WWW_copy(r,x2,n);
+    return 1;
+}
+
+void FF_WWW_invmodp(BIG_XXX r[],BIG_XXX a[],BIG_XXX p[],int n)
+{
+#ifndef C99
+    BIG_XXX work[6*FFLEN_WWW];
+#else
+    BIG_XXX work[6*n];
+#endif
+    FF_WWW_invmodp_workspace(r,a,p,n,work);
+}
+
+void FF_WWW_key_invmodp(BIG_XXX r[],BIG_XXX a[],BIG_XXX p[],int n,FF_WWW_key_workspace *work)
+{
+    FF_WWW_invmodp_workspace(r,a,p,n,work->arithmetic);
+}
+
+int FF_WWW_key_invmodp_checked(BIG_XXX r[],BIG_XXX a[],BIG_XXX p[],int n,FF_WWW_key_workspace *work)
+{
+    return FF_WWW_invmodp_workspace(r,a,p,n,work->arithmetic);
 }
 
 /* nesidue mod m */
-static void FF_WWW_nres(BIG_XXX a[],BIG_XXX m[],int n)
+static void FF_WWW_nres_workspace(BIG_XXX a[],BIG_XXX m[],int n,FF_WWW_key_workspace *work)
 {
-#ifndef C99
-    BIG_XXX d[2*FFLEN_WWW];
-#else
-    BIG_XXX d[2*n];
-#endif
     if (n==1)
     {
-        BIG_XXX_dscopy(d[0],a[0]);
-        BIG_XXX_dshl(d[0],NLEN_XXX*BASEBITS_XXX);
-        BIG_XXX_dmod(a[0],d[0],m[0]);
+        BIG_XXX_dscopy(work->limb_reduce[0],a[0]);
+        BIG_XXX_dshl(work->limb_reduce[0],NLEN_XXX*BASEBITS_XXX);
+        BIG_XXX_dmod_workspace(a[0],work->limb_reduce[0],m[0],
+                               work->limb_reduce[1],work->limb_reduce[2]);
     }
     else
     {
+        BIG_XXX *d=work->arithmetic;
         FF_WWW_dsucopy(d,a,n);
-        FF_WWW_dmod(a,d,m,n);
+        FF_WWW_dmod_workspace(a,d,m,n,d+2*n);
+    }
+}
+
+static void FF_WWW_nres(BIG_XXX a[],BIG_XXX m[],int n)
+{
+    FF_WWW_key_workspace work;
+    FF_WWW_nres_workspace(a,m,n,&work);
+}
+
+static void FF_WWW_redc_workspace(BIG_XXX a[],BIG_XXX m[],BIG_XXX ND[],int n,
+                                 FF_WWW_key_workspace *work)
+{
+    if (n==1)
+    {
+        BIG_XXX_dzero(work->limb_reduce[0]);
+        BIG_XXX_dscopy(work->limb_reduce[0],a[0]);
+        BIG_XXX_monty(a[0],m[0],((chunk)1<<BASEBITS_XXX)-ND[0][0],work->limb_reduce[0]);
+    }
+    else
+    {
+        BIG_XXX *d=work->arithmetic;
+        FF_WWW_mod(a,m,n);
+        FF_WWW_dscopy(d,a,n);
+        FF_WWW_reduce_workspace(a,d,m,ND,n,d+2*n,d+4*n,&work->product);
+        FF_WWW_mod(a,m,n);
     }
 }
 
 static void FF_WWW_redc(BIG_XXX a[],BIG_XXX m[],BIG_XXX ND[],int n)
 {
-#ifndef C99
-    BIG_XXX d[2*FFLEN_WWW];
-#else
-    BIG_XXX d[2*n];
-#endif
-    if (n==1)
-    {
-        BIG_XXX_dzero(d[0]);
-        BIG_XXX_dscopy(d[0],a[0]);
-        BIG_XXX_monty(a[0],m[0],((chunk)1<<BASEBITS_XXX)-ND[0][0],d[0]);
-    }
-    else
-    {
-        FF_WWW_mod(a,m,n);
-        FF_WWW_dscopy(d,a,n);
-        FF_WWW_reduce(a,d,m,ND,n);
-        FF_WWW_mod(a,m,n);
-    }
+    FF_WWW_key_workspace work;
+    FF_WWW_redc_workspace(a,m,ND,n,&work);
 }
 
 /* U=1/a mod 2^m - Arazi & Qi */
-void FF_WWW_invmod2m(BIG_XXX U[],BIG_XXX a[],int n)
+static void FF_WWW_invmod2m_workspace(BIG_XXX U[],BIG_XXX a[],int n,FF_WWW_key_workspace *work)
 {
     int i;
-#ifndef C99
-    BIG_XXX t1[FFLEN_WWW],b[FFLEN_WWW],c[FFLEN_WWW];
-#else
-    BIG_XXX t1[2*n],b[n],c[n];
-#endif
+    BIG_XXX *t1=work->arithmetic,*b=t1+2*n,*c=b+n,*tmp=c+n;
 
     FF_WWW_zero(U,n);
     FF_WWW_zero(b,n);
@@ -650,19 +680,19 @@ void FF_WWW_invmod2m(BIG_XXX U[],BIG_XXX a[],int n)
     FF_WWW_zero(t1,2*n);
 
     BIG_XXX_copy(U[0],a[0]);
-    BIG_XXX_invmod2m(U[0]);
+    BIG_XXX_invmod2m_workspace(U[0],work->limb_inverse);
     for (i=1; i<n; i<<=1)
     {
         FF_WWW_copy(b,a,i);
-        FF_WWW_mul(t1,U,b,i);
+        FF_WWW_karmul(t1,0,U,0,b,0,tmp,0,i,&work->product);
         FF_WWW_shrw(t1,i); // top half to bottom half, top half=0
 
         FF_WWW_copy(c,a,2*i);
         FF_WWW_shrw(c,i); // top half of c
-        FF_WWW_lmul(b,U,c,i); // should set top half of b=0
+        FF_WWW_karmul_lower(b,0,U,0,c,0,tmp,0,i,&work->product); // should set top half of b=0
         FF_WWW_add(t1,t1,b,i);
         FF_WWW_norm(t1,2*i);
-        FF_WWW_lmul(b,t1,U,i);
+        FF_WWW_karmul_lower(b,0,t1,0,U,0,tmp,0,i,&work->product);
         FF_WWW_copy(t1,b,i);
         FF_WWW_one(b,i);
         FF_WWW_shlw(b,i);
@@ -675,7 +705,13 @@ void FF_WWW_invmod2m(BIG_XXX U[],BIG_XXX a[],int n)
     FF_WWW_norm(U,n);
 }
 
-void FF_WWW_random(BIG_XXX x[],csprng *rng,int n)
+void FF_WWW_invmod2m(BIG_XXX U[],BIG_XXX a[],int n)
+{
+    FF_WWW_key_workspace work;
+    FF_WWW_invmod2m_workspace(U,a,n,&work);
+}
+
+static void FF_WWW_random_workspace(BIG_XXX x[],csprng *rng,int n,BIG_XXX work)
 {
     int i;
     for (i=0; i<n; i++)
@@ -683,32 +719,44 @@ void FF_WWW_random(BIG_XXX x[],csprng *rng,int n)
         BIG_XXX_random(x[i],rng);
     }
     /* make sure top bit is 1 */
-    while (BIG_XXX_nbits(x[n-1])<MODBYTES_XXX*8) BIG_XXX_random(x[n-1],rng);
+    while (BIG_XXX_nbits_workspace(x[n-1],work)<MODBYTES_XXX*8) BIG_XXX_random(x[n-1],rng);
+}
+
+void FF_WWW_random(BIG_XXX x[],csprng *rng,int n)
+{
+    BIG_XXX work;
+    FF_WWW_random_workspace(x,rng,n,work);
+}
+
+void FF_WWW_key_random(BIG_XXX x[],csprng *rng,int n,FF_WWW_key_workspace *work)
+{
+    FF_WWW_random_workspace(x,rng,n,work->limb_inverse[0]);
 }
 
 /* generate random x mod p */
-void FF_WWW_randomnum(BIG_XXX x[],BIG_XXX p[],csprng *rng,int n)
+static void FF_WWW_randomnum_workspace(BIG_XXX x[],BIG_XXX p[],csprng *rng,int n,BIG_XXX work[])
 {
     int i;
-#ifndef C99
-    BIG_XXX d[2*FFLEN_WWW];
-#else
-    BIG_XXX d[2*n];
-#endif
     for (i=0; i<2*n; i++)
     {
-        BIG_XXX_random(d[i],rng);
+        BIG_XXX_random(work[i],rng);
     }
-    FF_WWW_dmod(x,d,p,n);
+    FF_WWW_dmod_workspace(x,work,p,n,work+2*n);
 }
 
-static void FF_WWW_modmul(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],BIG_XXX p[],BIG_XXX ND[],int n)
+void FF_WWW_randomnum(BIG_XXX x[],BIG_XXX p[],csprng *rng,int n)
 {
 #ifndef C99
-    BIG_XXX d[2*FFLEN_WWW];
+    BIG_XXX work[6*FFLEN_WWW];
 #else
-    BIG_XXX d[2*n];
+    BIG_XXX work[6*n];
 #endif
+    FF_WWW_randomnum_workspace(x,p,rng,n,work);
+}
+
+static void FF_WWW_modmul_workspace(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],BIG_XXX p[],BIG_XXX ND[],int n,
+                                   FF_WWW_key_workspace *work)
+{
     chunk ex=P_EXCESS_WWW(x[n-1]);
     chunk ey=P_EXCESS_WWW(y[n-1]);
 #ifdef dchunk
@@ -725,23 +773,26 @@ static void FF_WWW_modmul(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],BIG_XXX p[],BIG_XX
 
     if (n==1)
     {
-        BIG_XXX_mul(d[0],x[0],y[0]);
-        BIG_XXX_monty(z[0],p[0],((chunk)1<<BASEBITS_XXX)-ND[0][0],d[0]);
+        BIG_XXX_mul_workspace(work->limb_reduce[0],x[0],y[0],&work->product);
+        BIG_XXX_monty(z[0],p[0],((chunk)1<<BASEBITS_XXX)-ND[0][0],work->limb_reduce[0]);
     }
     else
     {
-        FF_WWW_mul(d,x,y,n);
-        FF_WWW_reduce(z,d,p,ND,n);
+        BIG_XXX *d=work->arithmetic;
+        FF_WWW_karmul(d,0,x,0,y,0,d+2*n,0,n,&work->product);
+        FF_WWW_reduce_workspace(z,d,p,ND,n,d+2*n,d+4*n,&work->product);
     }
 }
 
-static void FF_WWW_modsqr(BIG_XXX z[],BIG_XXX x[],BIG_XXX p[],BIG_XXX ND[],int n)
+static void FF_WWW_modmul(BIG_XXX z[],BIG_XXX x[],BIG_XXX y[],BIG_XXX p[],BIG_XXX ND[],int n)
 {
-#ifndef C99
-    BIG_XXX d[2*FFLEN_WWW];
-#else
-    BIG_XXX d[2*n];
-#endif
+    FF_WWW_key_workspace work;
+    FF_WWW_modmul_workspace(z,x,y,p,ND,n,&work);
+}
+
+static void FF_WWW_modsqr_workspace(BIG_XXX z[],BIG_XXX x[],BIG_XXX p[],BIG_XXX ND[],int n,
+                                   FF_WWW_key_workspace *work)
+{
     chunk ex=P_EXCESS_WWW(x[n-1]);
 #ifdef dchunk
     if ((dchunk)(ex+1)*(ex+1)>(dchunk)P_FEXCESS_WWW)
@@ -756,46 +807,61 @@ static void FF_WWW_modsqr(BIG_XXX z[],BIG_XXX x[],BIG_XXX p[],BIG_XXX ND[],int n
     }
     if (n==1)
     {
-        BIG_XXX_sqr(d[0],x[0]);
-        BIG_XXX_monty(z[0],p[0],((chunk)1<<BASEBITS_XXX)-ND[0][0],d[0]);
+        BIG_XXX_sqr(work->limb_reduce[0],x[0]);
+        BIG_XXX_monty(z[0],p[0],((chunk)1<<BASEBITS_XXX)-ND[0][0],work->limb_reduce[0]);
     }
     else
     {
-        FF_WWW_sqr(d,x,n);
-        FF_WWW_reduce(z,d,p,ND,n);
+        BIG_XXX *d=work->arithmetic;
+        FF_WWW_karsqr(d,0,x,0,d+2*n,0,n,&work->product);
+        FF_WWW_reduce_workspace(z,d,p,ND,n,d+2*n,d+4*n,&work->product);
     }
 }
 
+static void FF_WWW_modsqr(BIG_XXX z[],BIG_XXX x[],BIG_XXX p[],BIG_XXX ND[],int n)
+{
+    FF_WWW_key_workspace work;
+    FF_WWW_modsqr_workspace(z,x,p,ND,n,&work);
+}
+
 /* r=x^e mod p using side-channel resistant Montgomery Ladder, for large e */
-void FF_WWW_skpow(BIG_XXX r[],BIG_XXX x[],BIG_XXX e[],BIG_XXX p[],int n, int en)
+void FF_WWW_key_skpow(BIG_XXX r[],BIG_XXX x[],BIG_XXX e[],BIG_XXX p[],int n, int en, FF_WWW_key_workspace *work)
 {
     int i,b;
-#ifndef C99
-    BIG_XXX R0[FFLEN_WWW],R1[FFLEN_WWW],ND[FFLEN_WWW];
-#else
-    BIG_XXX R0[n],R1[n],ND[n];
-#endif
-    FF_WWW_invmod2m(ND,p,n);
+    BIG_XXX *R0=work->prime,*R1=R0+n,*ND=R1+n;
+    FF_WWW_invmod2m_workspace(ND,p,n,work);
 
     FF_WWW_one(R0,n);
     FF_WWW_copy(R1,x,n);
-    FF_WWW_nres(R0,p,n);
-    FF_WWW_nres(R1,p,n);
+    FF_WWW_nres_workspace(R0,p,n,work);
+    FF_WWW_nres_workspace(R1,p,n,work);
 
     for (i=8*MODBYTES_XXX*en-1; i>=0; i--)
     {
         b=BIG_XXX_bit(e[i/BIGBITS_XXX],i%BIGBITS_XXX);
-        FF_WWW_modmul(r,R0,R1,p,ND,n);
+        FF_WWW_modmul_workspace(r,R0,R1,p,ND,n,work);
 
         FF_WWW_cswap(R0,R1,b,n);
-        FF_WWW_modsqr(R0,R0,p,ND,n);
+        FF_WWW_modsqr_workspace(R0,R0,p,ND,n,work);
 
         FF_WWW_copy(R1,r,n);
         FF_WWW_cswap(R0,R1,b,n);
     }
     FF_WWW_copy(r,R0,n);
-    FF_WWW_redc(r,p,ND,n);
+    FF_WWW_redc_workspace(r,p,ND,n,work);
 }
+
+void FF_WWW_skpow(BIG_XXX r[],BIG_XXX x[],BIG_XXX e[],BIG_XXX p[],int n,int en)
+{
+    FF_WWW_key_workspace work;
+    FF_WWW_key_skpow(r,x,e,p,n,en,&work);
+}
+
+void FF_WWW_key_dmod(BIG_XXX out[],BIG_XXX x[],BIG_XXX modulus[],int n,FF_WWW_key_workspace *work)
+{
+    FF_WWW_dmod_workspace(out,x,modulus,n,work->arithmetic);
+}
+
 
 /* r=x^e mod p using side-channel resistant Montgomery Ladder, for short e */
 void FF_WWW_skspow(BIG_XXX r[],BIG_XXX x[],BIG_XXX e,BIG_XXX p[],int n)
@@ -866,62 +932,68 @@ void FF_WWW_skpow2(BIG_XXX r[],BIG_XXX x[], BIG_XXX e[], BIG_XXX y[], BIG_XXX f[
 }
 
 /* raise to an integer power - right-to-left method */
-void FF_WWW_power(BIG_XXX r[],BIG_XXX x[],int e,BIG_XXX p[],int n)
+static void FF_WWW_power_workspace(BIG_XXX r[],BIG_XXX x[],int e,BIG_XXX p[],int n,
+                                  FF_WWW_key_workspace *work)
 {
     int f=1;
-#ifndef C99
-    BIG_XXX w[FFLEN_WWW],ND[FFLEN_WWW];
-#else
-    BIG_XXX w[n],ND[n];
-#endif
-    FF_WWW_invmod2m(ND,p,n);
+    BIG_XXX *w=work->power,*ND=w+n;
+    FF_WWW_invmod2m_workspace(ND,p,n,work);
 
     FF_WWW_copy(w,x,n);
-    FF_WWW_nres(w,p,n);
+    FF_WWW_nres_workspace(w,p,n,work);
 
     if (e==2)
     {
-        FF_WWW_modsqr(r,w,p,ND,n);
+        FF_WWW_modsqr_workspace(r,w,p,ND,n,work);
     }
     else for (;;)
         {
             if (e%2==1)
             {
                 if (f) FF_WWW_copy(r,w,n);
-                else FF_WWW_modmul(r,r,w,p,ND,n);
+                else FF_WWW_modmul_workspace(r,r,w,p,ND,n,work);
                 f=0;
             }
             e>>=1;
             if (e==0) break;
-            FF_WWW_modsqr(w,w,p,ND,n);
+            FF_WWW_modsqr_workspace(w,w,p,ND,n,work);
         }
 
-    FF_WWW_redc(r,p,ND,n);
+    FF_WWW_redc_workspace(r,p,ND,n,work);
+}
+
+void FF_WWW_power(BIG_XXX r[],BIG_XXX x[],int e,BIG_XXX p[],int n)
+{
+    FF_WWW_key_workspace work;
+    FF_WWW_power_workspace(r,x,e,p,n,&work);
 }
 
 /* r=x^e mod p, faster but not side channel resistant */
-void FF_WWW_pow(BIG_XXX r[],BIG_XXX x[],BIG_XXX e[],BIG_XXX p[],int n)
+static void FF_WWW_pow_workspace(BIG_XXX r[],BIG_XXX x[],BIG_XXX e[],BIG_XXX p[],int n,
+                                FF_WWW_key_workspace *work)
 {
     int i,b;
-#ifndef C99
-    BIG_XXX w[FFLEN_WWW],ND[FFLEN_WWW];
-#else
-    BIG_XXX w[n],ND[n];
-#endif
-    FF_WWW_invmod2m(ND,p,n);
+    BIG_XXX *w=work->power,*ND=w+n;
+    FF_WWW_invmod2m_workspace(ND,p,n,work);
 
     FF_WWW_copy(w,x,n);
     FF_WWW_one(r,n);
-    FF_WWW_nres(r,p,n);
-    FF_WWW_nres(w,p,n);
+    FF_WWW_nres_workspace(r,p,n,work);
+    FF_WWW_nres_workspace(w,p,n,work);
 
     for (i=8*MODBYTES_XXX*n-1; i>=0; i--)
     {
-        FF_WWW_modsqr(r,r,p,ND,n);
+        FF_WWW_modsqr_workspace(r,r,p,ND,n,work);
         b=BIG_XXX_bit(e[i/BIGBITS_XXX],i%BIGBITS_XXX);
-        if (b==1) FF_WWW_modmul(r,r,w,p,ND,n);
+        if (b==1) FF_WWW_modmul_workspace(r,r,w,p,ND,n,work);
     }
-    FF_WWW_redc(r,p,ND,n);
+    FF_WWW_redc_workspace(r,p,ND,n,work);
+}
+
+void FF_WWW_pow(BIG_XXX r[],BIG_XXX x[],BIG_XXX e[],BIG_XXX p[],int n)
+{
+    FF_WWW_key_workspace work;
+    FF_WWW_pow_workspace(r,x,e,p,n,&work);
 }
 
 /* double exponentiation r=x^e.y^f mod p */
@@ -973,15 +1045,11 @@ static sign32 igcd(sign32 x,sign32 y)
 }
 
 /* quick and dirty check for common factor with s */
-int FF_WWW_cfactor(BIG_XXX w[],sign32 s,int n)
+static int FF_WWW_cfactor_workspace(BIG_XXX w[],sign32 s,int n,BIG_XXX work[])
 {
     int r;
     sign32 g;
-#ifndef C99
-    BIG_XXX x[FFLEN_WWW],y[FFLEN_WWW];
-#else
-    BIG_XXX x[n],y[n];
-#endif
+    BIG_XXX *x=work,*y=x+n;
     FF_WWW_init(y,s,n);
     FF_WWW_copy(x,w,n);
     FF_WWW_norm(x,n);
@@ -1003,20 +1071,31 @@ int FF_WWW_cfactor(BIG_XXX w[],sign32 s,int n)
     return 0;
 }
 
+int FF_WWW_cfactor(BIG_XXX w[],sign32 s,int n)
+{
+#ifndef C99
+    BIG_XXX work[2*FFLEN_WWW];
+#else
+    BIG_XXX work[2*n];
+#endif
+    return FF_WWW_cfactor_workspace(w,s,n,work);
+}
+
+int FF_WWW_key_cfactor(BIG_XXX w[],sign32 s,int n,FF_WWW_key_workspace *work)
+{
+    return FF_WWW_cfactor_workspace(w,s,n,work->arithmetic);
+}
+
 /* Miller-Rabin test for primality. Slow. */
-int FF_WWW_prime(BIG_XXX p[],csprng *rng,int n)
+int FF_WWW_key_prime(BIG_XXX p[],csprng *rng,int n,FF_WWW_key_workspace *work)
 {
     int i,j,loop,s=0;
-#ifndef C99
-    BIG_XXX d[FFLEN_WWW],x[FFLEN_WWW],unity[FFLEN_WWW],nm1[FFLEN_WWW];
-#else
-    BIG_XXX d[n],x[n],unity[n],nm1[n];
-#endif
+    BIG_XXX *d=work->prime,*x=d+n,*unity=x+n,*nm1=unity+n;
     sign32 sf=4849845;/* 3*5*.. *19 */
 
     FF_WWW_norm(p,n);
 
-    if (FF_WWW_cfactor(p,sf,n)) return 0;
+    if (FF_WWW_key_cfactor(p,sf,n,work)) return 0;
 
     FF_WWW_one(unity,n);
     FF_WWW_sub(nm1,p,unity,n);
@@ -1031,13 +1110,13 @@ int FF_WWW_prime(BIG_XXX p[],csprng *rng,int n)
 
     for (i=0; i<10; i++)
     {
-        FF_WWW_randomnum(x,p,rng,n);
-        FF_WWW_pow(x,x,d,p,n);
+        FF_WWW_randomnum_workspace(x,p,rng,n,work->arithmetic);
+        FF_WWW_pow_workspace(x,x,d,p,n,work);
         if (FF_WWW_comp(x,unity,n)==0 || FF_WWW_comp(x,nm1,n)==0) continue;
         loop=0;
         for (j=1; j<s; j++)
         {
-            FF_WWW_power(x,x,2,p,n);
+            FF_WWW_power_workspace(x,x,2,p,n,work);
             if (FF_WWW_comp(x,unity,n)==0) return 0;
             if (FF_WWW_comp(x,nm1,n)==0 )
             {
@@ -1050,6 +1129,12 @@ int FF_WWW_prime(BIG_XXX p[],csprng *rng,int n)
     }
 
     return 1;
+}
+
+int FF_WWW_prime(BIG_XXX p[],csprng *rng,int n)
+{
+    FF_WWW_key_workspace work;
+    return FF_WWW_key_prime(p,rng,n,&work);
 }
 
 /* Chinese Remainder Theorem to reconstruct results mod pq*/

@@ -3,7 +3,7 @@
 LIB := libed25519.a
 OBJECTS := ed25519.o
 RM ?= rm
-CFLAGS := ${CFLAGS} -I../milagro-crypto-c/build/include -DED25519_CUSTOMHASH -DED25519_TEST
+CFLAGS := ${CFLAGS} -I../milagro-crypto-c/build/include -I../milagro-crypto-c/include -DED25519_CUSTOMHASH -DED25519_TEST -DED25519_ZENROOM_SCRATCH
 # TODO: in future this condition may have to change for
 # other x64 operating systems (e.g. iOS)
 UNAME_S := $(shell uname -s)
@@ -23,6 +23,8 @@ all: $(LIB)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -fPIC -c -o $@ $<
+
+ed25519.o: $(wildcard *.h) Makefile ../milagro-crypto-c/include/operation_scratch.h
 
 $(LIB): $(OBJECTS)
 	$(AR) -r $@ $(OBJECTS)

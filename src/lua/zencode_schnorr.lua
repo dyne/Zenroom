@@ -75,8 +75,7 @@ end
 
 -- generate the private key
 When("create schnorr key",function()
-	initkeyring'schnorr'
-	ACK.keyring.schnorr = SCH.keygen()
+	createkey'schnorr'
 end)
 
 -- generate the public key
@@ -88,17 +87,14 @@ When("create schnorr public key",function()
 end)
 
 When("create schnorr public key with secret key ''",function(sec)
-	local sk = have(sec)
+	local sk = sourcekey('schnorr', sec)
 	empty'schnorr public key'
 	ACK.schnorr_public_key = SCH.pubgen(sk)
 	new_codec('schnorr public key')
 end)
 
 local function _schnorr_key_from_secret(sec)
-   local sk = have(sec)
-   zencode_assert(#sk == 32, 'Secret key must be 32 bytes')
-   initkeyring'schnorr'
-   ACK.keyring.schnorr = sk
+   createkey('schnorr', sec)
 end
 
 When("create schnorr key with secret key ''",

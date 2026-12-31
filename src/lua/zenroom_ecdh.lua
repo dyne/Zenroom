@@ -79,7 +79,7 @@ function ecdh.sign_ecdh_deterministic(sk, data, hash_len)
 
 -- Compute the compressed public key (pubc) from the secret key
 function ecdh.sk_to_pubc(sk)
-   if #sk ~= 32 then
+   if not ecdh.is_guarded_key(sk) and #sk ~= 32 then
       error("Invalid ecdh private key size: "..#sk,2) end
    return( ECDH.compress_public_key( ECDH.pubgen(sk) ) )
 end

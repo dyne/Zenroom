@@ -50,7 +50,10 @@
 #include <unistd.h>
 
 #if defined(ARCH_LINUX)
+#include <signal.h>
 #include <sys/prctl.h>
+#include <zen_error.h>
+#include <zen_keyring_ingress.h>
 #include <linux/seccomp.h>
 #include <linux/filter.h>
 #include <sys/syscall.h>
@@ -72,6 +75,17 @@ static const struct sock_fprog  strict = {
 	.len = (unsigned short)( sizeof strict_filter / sizeof strict_filter[0] ),
 	.filter = (struct sock_filter *)strict_filter
 };
+
+/* SIGPIPE is ignored before entering the child filter. This sink uses only
+ * write, which is already permitted by that filter. */
+static size_t isolated_stdout(void *context, const unsigned char *data, size_t size) {
+	(void)context;
+	ssize_t written;
+	do {
+		written = write(STDOUT_FILENO, data, size);
+	} while(written < 0 && errno == EINTR);
+	return written > 0 ? (size_t)written : 0;
+}
 
 #endif
 
@@ -452,9 +466,9 @@ int main(int argc, char **argv) {
 
 	Z = zen_init_extra(
 			(conffile[0])?conffile:NULL,
-			(keys[0])?keys:NULL,
-			(data[0])?data:NULL,
-			(extra[0])?extra:NULL,
+			(!zencode && keys[0])?keys:NULL,
+			(!zencode && data[0])?data:NULL,
+			(!zencode && extra[0])?extra:NULL,
 			(context[0])?context:NULL);
 	if(!Z) {
 		fprintf(stderr, "Initialisation failed.\n");
@@ -503,7 +517,7 @@ int main(int argc, char **argv) {
 	if(sideload[0]!='\0') {
 		fprintf(stderr,"Side loading library: %s\n",sideload);
 		load_file(sidescript, fopen(sideload,"rb"));
-		zen_exec_lua(Z, sidescript);
+		if(!zencode) zen_exec_lua(Z, sidescript);
 		// TODO: detect error
 	}
 
@@ -532,14 +546,16 @@ int main(int argc, char **argv) {
 
 #if (defined(ARCH_WIN) || defined(DISABLE_FORK)) || defined(ARCH_CORTEX) || defined(ARCH_BSD)
 	if(zencode)
-		zen_exec_zencode(Z, script);
+		zen_exec_zencode_inputs(Z, script, keys[0] ? keys : NULL, data[0] ? data : NULL,
+					extra[0] ? extra : NULL, sideload[0] ? sidescript : NULL);
 	else
 		zen_exec_lua(Z, script);
 
 #else /* POSIX */
 	if (!use_seccomp) {
 		if(zencode) {
-			zen_exec_zencode(Z, script);
+			zen_exec_zencode_inputs(Z, script, keys[0] ? keys : NULL, data[0] ? data : NULL,
+					extra[0] ? extra : NULL, sideload[0] ? sidescript : NULL);
 		} else {
 			zen_exec_lua(Z, script);
 		}
@@ -547,6 +563,13 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "protected mode (seccomp isolation) activated\n");
 		if (fork() == 0) {
 #   ifdef ARCH_LINUX /* LINUX engages SECCOMP. */
+			if (zencode && (signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
+				       !zen_keyring_prepare_isolated_child(Z))) {
+				fprintf(stderr, "Could not prepare isolated Zencode execution\n");
+				zen_teardown(Z);
+				cli_free_buffers(&bufs);
+				return EXIT_FAILURE;
+			}
 			if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) {
 
 				fprintf(stderr, "Seccomp fail to set no_new_privs: %s\n", strerror(errno));
@@ -567,7 +590,26 @@ int main(int argc, char **argv) {
 			if(verbosity) fprintf(stderr, "starting execution.\n");
 			int exitcode;
 			if(zencode) {
-				exitcode = zen_exec_zencode(Z, script);
+#   ifdef ARCH_LINUX
+				const struct zen_keyring_request_inputs request = {
+					.raw = { [ZEN_INPUT_KEYS] = keys[0] ? keys : NULL,
+						 [ZEN_INPUT_DATA] = data[0] ? data : NULL,
+						 [ZEN_INPUT_EXTRA] = extra[0] ? extra : NULL },
+					.prelude = sideload[0] ? sidescript : NULL,
+					.egress = { .allow = true, .write = isolated_stdout }
+				};
+				exitcode = zen_exec_zencode_ingress(Z, script, &request);
+				/* The filter disallows unmapping. Wipe both arenas before
+				 * exit and let the kernel reclaim the child mappings. */
+				zen_keyring_wipe_isolated_child(Z);
+				zen_rng_clear(Z);
+				if(Z->logformat == LOG_JSON) json_end(Z->lua);
+				fflush(NULL);
+				_Exit(exitcode);
+#   else
+				exitcode = zen_exec_zencode_inputs(Z, script, keys[0] ? keys : NULL, data[0] ? data : NULL,
+					extra[0] ? extra : NULL, sideload[0] ? sidescript : NULL);
+#   endif
 			} else {
 				exitcode = zen_exec_lua(Z, script);
 			}
@@ -581,10 +623,12 @@ int main(int argc, char **argv) {
 
 		if (WIFEXITED(status)) {
 			retval = WEXITSTATUS(status);
+			Z->exitcode = retval;
 			if (retval == 0)
 				if(verbosity) fprintf(stderr, "Execution completed.\n");
 		} else if (WIFSIGNALED(status)) {
 			fprintf(stderr, "Execution interrupted by signal %d.\n", WTERMSIG(status));
+			Z->exitcode = EXIT_FAILURE;
 		}
 	}
 #endif /* POSIX */

@@ -117,10 +117,16 @@ Put reusable crypto logic in `crypto_*.lua`. Check
   `mayhave`, reserve names with `empty` and describe new values with `new_codec`.
   Follow the rename helpers in [zencode_when.lua](src/lua/zencode_when.lua)
   when moving or removing values. Use `initkeyring` and `havekey` from
-  [zencode_keyring.lua](src/lua/zencode_keyring.lua) for keys. `WHO` identifies
+  [zencode_keyring.lua](src/lua/zencode_keyring.lua) for keys. Producers write
+  into guarded slots. Consumers dispatch typed operations on sealed handles.
+  Guarded keys, inputs and intermediate secrets must stay out of `IN`, `ACK`,
+  `OUT` and `CACHE`. The native HEAP check also checks nested tables.
+  `WHO` identifies
   the actor and `CACHE` holds scratch data for the contract.
 - **Then.** [zencode_then.lua](src/lua/zencode_then.lua) prepares `OUT` using
-  the object's encoding and schema. Test the exported JSON and re-import it.
+  the object's encoding and schema. An exact authorized statement can request
+  final guarded output through the native sink. Generic print and debug
+  statements have no such authority. Test the exported JSON and re-import it.
   Include a failure case such as a changed message or the wrong public key.
 
 ## Native modules and bindings

@@ -36,6 +36,16 @@ extern "C" {
  */
 int p256_gen_keypair(zenroom_t *Z, const octet *k, uint8_t priv[32], uint8_t pub[64]);
 
+/* Generate the same private scalar without computing a public key. Secret
+ * arithmetic uses the caller's workspace, which must be suitably aligned. */
+struct p256_private_work {
+	uint32_t value[8];
+	uint32_t check[8];
+};
+HEDLEY_PRIVATE int p256_gen_private(zenroom_t *Z, uint8_t priv[32],
+				   struct p256_private_work *work);
+HEDLEY_PRIVATE int p256_check_private(const uint8_t priv[32], struct p256_private_work *work);
+
 /*
  * ECDH/ECDSA generate public key
  *
@@ -46,6 +56,23 @@ int p256_gen_keypair(zenroom_t *Z, const octet *k, uint8_t priv[32], uint8_t pub
  *          P256_RANDOM_FAILED on failure
  */
 int p256_publickey(uint8_t priv[32], uint8_t pub[64]);
+
+struct p256_ladder_work {
+	uint32_t s_odd[8], py_neg[8], py_use[8], rz[8];
+	uint32_t point[3][8], field[9];
+};
+
+struct p256_consumer_work {
+	uint32_t x[8], scalar[8], t3[8], t4[8], check[8];
+	struct p256_ladder_work ladder;
+};
+
+HEDLEY_PRIVATE int p256_publickey_workspace(const uint8_t priv[32], uint8_t pub[64],
+					    struct p256_consumer_work *work);
+HEDLEY_PRIVATE int p256_sign_workspace(zenroom_t *Z, const octet *nonce, uint8_t sig[64],
+				      const uint8_t priv[32], const uint8_t *hash, size_t hlen,
+				      struct p256_consumer_work *work);
+
 
 /*
  * ECDH compute shared secret
