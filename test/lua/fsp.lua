@@ -20,6 +20,22 @@
 print'Lua TEST: French Servant Protocol (FSP, TRANSCEND 2024)'
 FSP = require'crypto_fsp'
 
+do
+   -- The first 16 bytes were generated with OpenSSL enc -aes-256-ctr,
+   -- using SHA-256(key) and the first 16 bytes of SHA-256(nonce) as IV.
+   -- FSP leaves the remaining bytes unchanged on the wire.
+   local key = OCTET.from_hex('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f')
+   local nonce = OCTET.from_string('FSP test nonce')
+   local plaintext = OCTET.from_hex('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324')
+   local ciphertext = OCTET.from_hex('2e7d9b251b99dfa7fa5d104be0d7caa0101112131415161718191a1b1c1d1e1f2021222324')
+   for _, size in ipairs({1, 15, 16, 17, #plaintext}) do
+      local input = plaintext:sub(1, size)
+      local expected = ciphertext:sub(1, size)
+      assert(FSP:encrypt(key, input, nonce) == expected)
+      assert(FSP:decrypt(key, expected, nonce) == input)
+   end
+end
+
 message = OCTET.from_string('My very secret message that none can reade excpet the receiver')
 response = OCTET.from_string('My very secret response')
 hash = HASH.new('sha256')

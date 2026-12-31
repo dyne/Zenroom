@@ -55,3 +55,10 @@ load ../bats_setup
     assert_line "ECDH AES aliases are absent"
     assert_line "OK"
 }
+
+@test "libZK Fiat-Shamir transcript vectors" {
+    run "$ZENROOM_EXECUTABLE" "$R/test/vectors/libZK_fiat_shamir_random.lua"
+    assert_success
+    assert_line "OK: transcript block boundary"
+    assert_line "OK: test choose"
+}

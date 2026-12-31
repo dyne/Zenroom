@@ -26,10 +26,8 @@
 
 local FS = {}
 
-local function Aes(key, plaintext)
-    local zero = O.from_hex('00000000000000000000000000000000')
-    return AES.ctr_encrypt(key, zero, plaintext)
-end
+local ctr = AES.new('AES-CTR')
+local zero_block = O.zero(16)
 
 local function ceil_div16(n)
     assert(type(n) == "number", "n is not a number")
@@ -53,8 +51,10 @@ function FS.fiat_shamir(transcript,n_bytes,start_index)
     local key = sha256(transcript)
     local stream = O.new()
     local n_blocks = ceil_div16(n_bytes)+1
-    for i = floor_div16(start_index), floor_div16(start_index)+n_blocks-1 do 
-        stream = stream:__concat(Aes(key, O.from_number(i):reverse()))
+    for i = floor_div16(start_index), floor_div16(start_index)+n_blocks-1 do
+        -- The transcript stream encodes every block index in little-endian order.
+        local counter = O.from_number(i):reverse()
+        stream = stream:__concat(ctr:encrypt(key, zero_block, counter))
     end 
     if n_bytes == 0 then
         return O.from_number(0), start_index+1
