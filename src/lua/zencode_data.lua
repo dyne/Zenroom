@@ -157,6 +157,11 @@ end
    -- schemas may or may be not tables
  end
 
+ function ZEN:input_collection_schema(definition)
+   local collection = expect_table(definition)
+   return collection and collection.leftwords and self.schemas[collection.leftwords]
+ end
+
 local function default_input(definition, obj, objtype)
   if expect_table(definition) then
     error("Cannot take object: expected '"..definition.."' but found '"..objtype.."' (not a table)",3)

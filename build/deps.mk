@@ -148,8 +148,11 @@ mayo:
 
 src/zen_aes.o src/zen_hash.o src/zen_io.o src/zen_memory.o src/zen_octet.o src/zen_random.o src/zenroom.o: src/zen_memory.h
 src/zen_big.o src/zen_ecp.o src/zen_ecp2.o src/zen_octet.o src/zen_secp.o: src/zen_octet.h
-src/zen_keyring_pool.o src/zen_keyring_guard.o src/zenroom.o: src/zen_keyring_pool.h
-src/zen_keyring_pool.o: src/sfpool.h
+src/zen_keyring_pool.o src/zen_keyring_guard.o src/zen_keyring_ingress.o src/zenroom.o: src/zen_keyring_pool.h
+src/zen_keyring_pool.o: src/sfpool.h src/zen_keyring_ingress.h
+src/zen_keyring_ingress.o: src/zen_keyring_ingress.h src/zen_big_factory.h
 src/zen_keyring_guard.o: src/zen_keyring_guard.h src/zen_error.h lib/lua54/src/lua.h
-src/zenroom.o: src/zen_keyring_guard.h
-src/api_sign.o src/zen_hash.o src/zen_keyring_pool.o src/zen_keyring_guard.o src/zenroom.o: src/zenroom.h
+src/zenroom.o: src/zen_keyring_guard.h src/zen_keyring_ingress.h
+src/zen_keyring_pool.o src/zen_keyring_ingress.o src/zen_keyring_egress.o src/zen_keyring_guard.o src/zenroom.o: src/zen_keyring_egress.h
+src/zen_keyring_egress.o: src/zen_keyring_pool.h src/zenroom.h
+src/api_sign.o src/zen_hash.o src/zen_keyring_pool.o src/zen_keyring_guard.o src/zen_keyring_ingress.o src/zenroom.o: src/zenroom.h

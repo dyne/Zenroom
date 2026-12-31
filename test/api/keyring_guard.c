@@ -14,7 +14,45 @@
 #endif
 
 /* Fixture-only authority to exercise the private span operations. */
+#define zen_keyring_decode_slot observe_ingress_decode
+#include "sfpool.h"
+static unsigned int ingress_allocations, ingress_fail_at, ingress_decodes;
+static void *observe_pool_allocation(sfpool_t *pool, size_t size) {
+	if(++ingress_allocations == ingress_fail_at) return NULL;
+	return sfpool_malloc(pool, size);
+}
+#define sfpool_malloc observe_pool_allocation
 #include "zen_keyring_pool.c"
+#undef sfpool_malloc
+#undef zen_keyring_decode_slot
+
+extern bool zen_keyring_decode_slot(struct zen_keyring_wire_slot *, unsigned char *,
+				   unsigned char *, unsigned char *, size_t *, size_t *);
+
+static sfpool_t *ingress_arena;
+
+static void assert_guarded_range(const unsigned char *ptr, size_t bytes) {
+	const uintptr_t base = (uintptr_t)ingress_arena->data;
+	const uintptr_t address = (uintptr_t)ptr;
+	assert(bytes && address >= base && address - base < ingress_arena->total_bytes);
+	size_t offset = address - base;
+	size_t block = offset / ingress_arena->block_size;
+	size_t within = offset % ingress_arena->block_size;
+	size_t live = sfpool_live_sizes(ingress_arena)[block];
+	assert(within < live && bytes <= live - within);
+}
+
+bool observe_ingress_decode(struct zen_keyring_wire_slot *slot, unsigned char *first,
+			    unsigned char *second, unsigned char *scratch,
+			    size_t *first_len, size_t *second_len) {
+	assert_guarded_range(first, slot->first.capacity);
+	if(second) assert_guarded_range(second, slot->second.capacity);
+	if(scratch) assert_guarded_range(scratch, slot->scratch);
+	assert(!sfpool_contains(ingress_arena, slot->first.begin));
+	for(size_t i = 0; i < slot->first.capacity; i++) assert(first[i] == 0);
+	ingress_decodes++;
+	return zen_keyring_decode_slot(slot, first, second, scratch, first_len, second_len);
+}
 
 static void run_lua(lua_State *L, const char *script) {
 	int result = luaL_dostring(L, script);
@@ -434,6 +472,729 @@ static void check_teardown_lifetime(zenroom_t *Z) {
 	assert(teardown_finalizers == previous + 1);
 }
 
+static struct zen_keyring_identity bound_identity;
+static zenroom_t *wrong_binding_owner;
+
+static void check_binding(zenroom_t *Z, struct zen_keyring_identity identity,
+			   const char *name, const char *scope, unsigned int route) {
+	struct zen_keyring_bound_ref ref;
+	assert(zen_keyring_resolve_binding(Z, &identity, name, scope, &ref) == ZEN_KEYRING_OK);
+	assert(ref.route == route && zen_keyring_store_matches(Z, &ref.identity));
+	if(wrong_binding_owner) {
+		struct zen_keyring_bound_ref denied;
+		assert(zen_keyring_resolve_binding(wrong_binding_owner, &ref.identity, name, scope, &denied)
+		       == ZEN_KEYRING_EXPIRED);
+		assert(!denied.identity.owner && !denied.identity.generation);
+	}
+}
+
+static int inspect_guarded_input(lua_State *L) {
+	zenroom_t *Z = zen_get_context(L);
+	struct keyring_owner *owner = (struct keyring_owner *)Z->keyring_pool;
+	assert(owner->map && owner->map->imported_rings == 7);
+	const struct keyring_slot *slots = owner->map->slots;
+	assert(slots[ZEN_KEYRING_FSP].first_len == 3);
+	assert(memcmp(slots[ZEN_KEYRING_FSP].data, "ABC", 3) == 0);
+	assert(owner->map->bindings[ZEN_KEYRING_FSP] == 0);
+	assert(slots[ZEN_KEYRING_ISSUER].first_len == 1 && slots[ZEN_KEYRING_ISSUER].second_len == 1);
+	assert(slots[ZEN_KEYRING_ISSUER].data[0] == 1 && slots[ZEN_KEYRING_ISSUER].data[1] == 2);
+	assert(owner->map->bindings[ZEN_KEYRING_ISSUER] == 1);
+	assert(slots[ZEN_KEYRING_ETHEREUM].first_len == 2);
+	assert(slots[ZEN_KEYRING_ETHEREUM].data[0] == 0x0a && slots[ZEN_KEYRING_ETHEREUM].data[1] == 0xbc);
+	assert(owner->map->bindings[ZEN_KEYRING_ETHEREUM] == 2);
+	assert(zen_keyring_store_identity(Z, &bound_identity));
+	check_binding(Z, bound_identity, "label_one", NULL, 0);
+	check_binding(Z, bound_identity, "other_ring", "container", 2);
+	struct zen_keyring_bound_ref ref;
+	enum zen_keyring_result literal = zen_keyring_resolve_binding(
+		Z, &bound_identity, "keyring", "Alice_Person", &ref);
+	if(literal == ZEN_KEYRING_OK) assert(ref.route == 1);
+	else {
+		assert(literal == ZEN_KEYRING_MISSING);
+		check_binding(Z, bound_identity, "actor_ring", "Alice_Person", 1);
+	}
+	assert(zen_keyring_resolve_binding(Z, &bound_identity, "actor_ring", "Other", &ref)
+	       == ZEN_KEYRING_MISSING);
+	return 0;
+}
+
+static int inspect_guarded_validation(lua_State *L) {
+	zenroom_t *Z = zen_get_context(L);
+	struct keyring_owner *owner = (struct keyring_owner *)Z->keyring_pool;
+	assert(!owner->bindings && !owner->map && owner->pool.free_count == owner->pool.total_blocks);
+	struct zen_keyring_identity identity;
+	struct zen_keyring_bound_ref reference;
+	assert(zen_keyring_store_identity(Z, &identity));
+	assert(zen_keyring_resolve_binding(Z, &identity, "keyring", NULL, &reference) == ZEN_KEYRING_MISSING);
+	assert(zen_keyring_store_check(Z, &identity,
+		zen_keyring_presence_authority(ZEN_KEYRING_FSP, ZEN_KEYRING_VALUE),
+		ZEN_KEYRING_FSP, ZEN_KEYRING_VALUE) == ZEN_KEYRING_MISSING);
+	return 0;
+}
+
+static int inspect_validation_then_import(lua_State *L) {
+	zenroom_t *Z = zen_get_context(L);
+	struct keyring_owner *owner = (struct keyring_owner *)Z->keyring_pool;
+	struct zen_keyring_identity identity;
+	assert(zen_keyring_store_identity(Z, &identity));
+	check_binding(Z, identity, "keyring", NULL, 1);
+	assert(owner->map->imported_rings == 2 && owner->map->bindings[ZEN_KEYRING_FSP] == 1);
+	return 0;
+}
+
+static void check_ingress_runtime(zenroom_t *Z, const char *conf) {
+	lua_State *L = Z->lua;
+	struct zen_keyring_request_inputs inputs = {
+		.raw = {
+			[ZEN_INPUT_EXTRA] = "{\"label one\":{\"fsp\":\"QU\\u004aD\"},\"extra\":1}",
+			[ZEN_INPUT_DATA] = "{\"Alice Person\":{\"key\\u0072ing\":{\"issuer\":{\"y\":\"Ag==\",\"x\":\"AQ==\"}},\"public\":true},\"data\":2}",
+			[ZEN_INPUT_KEYS] = "{\"container\":[{\"other ring\":{\"ethereum\":\"0xabc\"},\"public\":true}],\"keys\":3}",
+		},
+		.prelude = "assert(DATA == nil and KEYS == nil and EXTRA == nil); "
+			"ZEN.schemas.synthetic_ring = ZEN.schemas.keyring; "
+			"ZEN.given_steps['verify guarded ingress fixture'] = function() "
+			"local actor = IN.Alice_Person[1] or IN.Alice_Person; "
+			"assert(IN.label_one == nil and actor.keyring == nil and actor.actor_ring == nil); "
+			"assert(IN.container[1].other_ring == nil and IN.container[1].public); "
+			"assert(actor.public and IN.extra == 1 and IN.data == 2 and IN.keys == 3); "
+			"assert(next(ACK) == nil and next(OUT) == nil and next(CODEC) == nil); "
+			"inspect_guarded_input() end"
+	};
+	ingress_arena = Z->keyring_pool;
+	ingress_decodes = 0;
+	lua_pushcfunction(L, inspect_guarded_input);
+	lua_setglobal(L, "inspect_guarded_input");
+	wrong_binding_owner = zen_init(conf, NULL, NULL);
+	assert(wrong_binding_owner);
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'synthetic ring' named 'label one'\n"
+		"Given I am 'Alice Person'\n"
+		"Given I have my 'keyring'\n"
+		"Given I have a 'keyring' in path 'container.1.other ring'\n"
+		"Given verify guarded ingress fixture", &inputs) == SUCCESS);
+	assert(ingress_decodes == 3);
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	struct zen_keyring_bound_ref expired;
+	assert(zen_keyring_resolve_binding(Z, &bound_identity, "label_one", NULL, &expired) == ZEN_KEYRING_EXPIRED);
+	run_lua(L, "assert(DATA == nil and KEYS == nil and EXTRA == nil)");
+
+	inputs.raw[ZEN_INPUT_DATA] =
+		"{\"selector\":{\"actor field\":\"Alice Person\"},\"alias pointer\":\"label one\","
+		"\"ring pointer\":\"actor ring\",\"data\":2,\"Alice Person\":[{\"public\":true,"
+		"\"actor ring\":{\"issuer\":{\"x\":\"AQ==\",\"y\":\"Ag==\"}}}]}";
+	const char *dynamic =
+		"Given I have a 'keyring' named by 'alias pointer'\n"
+		"And my name is in 'string' named 'actor field' in 'selector'\n"
+		"And I have my 'keyring' named by 'ring pointer'\n"
+		"And I have a 'keyring' in path 'container.01.other ring'\n"
+		"And verify guarded ingress fixture";
+	assert(zen_exec_zencode_ingress(Z, dynamic, &inputs) == SUCCESS);
+	assert(ingress_decodes == 6 && ingress_arena->free_count == ingress_arena->total_blocks);
+	assert(zen_keyring_resolve_binding(Z, &bound_identity, "actor_ring", "Alice_Person", &expired)
+	       == ZEN_KEYRING_EXPIRED);
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring' named 'label one'\n"
+		"Given I have a 'keyring' named by 'alias pointer'", &inputs) != SUCCESS);
+	assert(ingress_decodes == 6 && ingress_arena->free_count == ingress_arena->total_blocks);
+	inputs.raw[ZEN_INPUT_DATA] = "{\"alias pointer\":false}";
+	assert(zen_exec_zencode_ingress(Z, dynamic, &inputs) != SUCCESS);
+	assert(ingress_decodes == 6 && ingress_arena->free_count == ingress_arena->total_blocks);
+
+	inputs.prelude = "KEYS = '{}'";
+	assert(zen_exec_zencode_ingress(Z, "Given nothing", &inputs) != SUCCESS);
+	assert(ingress_decodes == 6);
+	run_lua(L, "assert(KEYS == nil)");
+	inputs.prelude = "DATA = '{}'; error('synthetic prelude failure')";
+	assert(zen_exec_zencode_ingress(Z, "Given nothing", &inputs) != SUCCESS);
+	assert(ingress_decodes == 6);
+	run_lua(L, "assert(DATA == nil)");
+	inputs.prelude = "debug.setupvalue(ZEN.parse, 1, function() end)";
+	assert(zen_exec_zencode_ingress(Z, "Given nothing", &inputs) != SUCCESS);
+	run_lua(L, "assert(type(debug.setupvalue) == 'function')");
+	struct zen_keyring_request_inputs unused_ring = {
+		.raw = {[ZEN_INPUT_KEYS] = "{\"keyring\":{}}"}
+	};
+	assert(zen_exec_zencode_ingress(Z, "Given nothing", &unused_ring) != SUCCESS);
+	assert(ingress_decodes == 6 && ingress_arena->free_count == ingress_arena->total_blocks);
+
+	struct zen_keyring_request_inputs unsupported = {
+		.raw = {[ZEN_INPUT_KEYS] = "{\"alias\":[{\"fsp\":\"QUJD\"}]}"}
+	};
+	assert(zen_exec_zencode_ingress(Z, "Given I have a 'keyring array' named 'alias'", &unsupported) != SUCCESS);
+	assert(ingress_decodes == 6 && ingress_arena->free_count == ingress_arena->total_blocks);
+
+	zenroom_t *tampered = zen_init(conf, NULL, NULL);
+	assert(tampered);
+	inputs.prelude = "ZEN.keyring_input_plan = function() return {}, {} end";
+	assert(zen_exec_zencode_ingress(tampered, "Given I have a 'keyring' named 'label one'", &inputs) != SUCCESS);
+	inputs.prelude = NULL;
+	assert(zen_exec_zencode_ingress(tampered, "Given I have a 'keyring' named 'label one'", &inputs) != SUCCESS);
+	assert(ingress_decodes == 6);
+	zen_teardown(tampered);
+	tampered = zen_init(conf, NULL, NULL);
+	assert(tampered);
+	inputs.prelude = "getmetatable('').__index = {}";
+	assert(zen_exec_zencode_ingress(tampered, "Given I have a 'keyring' named 'label one'", &inputs) != SUCCESS);
+	assert(ingress_decodes == 6);
+	zen_teardown(tampered);
+
+	zenroom_t *legacy = zen_init(conf, "{}", NULL);
+	assert(legacy);
+	run_lua(legacy->lua, "assert(KEYS == '{}'); KEYS = nil");
+	inputs.prelude = "error('legacy VM entered the guarded prelude')";
+	assert(zen_exec_zencode_ingress(legacy, "Given nothing", &inputs) != SUCCESS);
+	zen_teardown(legacy);
+	zen_teardown(wrong_binding_owner);
+	wrong_binding_owner = NULL;
+	puts("keyring ingress: protected Zencode execution, all origins, schema aliases, actor paths and prelude isolation passed");
+}
+
+static void check_ingress_validation(zenroom_t *Z) {
+	lua_State *L = Z->lua;
+	lua_pushcfunction(L, inspect_guarded_validation);
+	lua_setglobal(L, "inspect_guarded_validation");
+	lua_pushcfunction(L, inspect_validation_then_import);
+	lua_setglobal(L, "inspect_validation_then_import");
+	const struct zen_keyring_request_inputs inputs = {
+		.raw = {[ZEN_INPUT_KEYS] = "{\"keyring\":{\"fsp\":\"QUJD\"}}"},
+		.prelude = "ZEN.given_steps['verify guarded validation'] = inspect_guarded_validation; "
+			"ZEN.given_steps['verify guarded validation then import'] = inspect_validation_then_import",
+	};
+	ingress_arena = Z->keyring_pool;
+	ingress_decodes = 0;
+	assert(zen_exec_zencode_ingress(Z, "Given 'keyring' is valid\nAnd verify guarded validation", &inputs) == SUCCESS);
+	assert(ingress_decodes == 1);
+	assert(zen_exec_zencode_ingress(Z,
+		"Given 'keyring' is valid\nAnd I have a 'keyring'\nAnd verify guarded validation then import",
+		&inputs) == SUCCESS);
+	assert(ingress_decodes == 2 && ingress_arena->free_count == ingress_arena->total_blocks);
+	puts("keyring ingress: validation did not publish bindings, and native name and owner resolution expired after the request");
+}
+
+static int attach_renamed_reference(lua_State *L) {
+	zenroom_t *Z = zen_get_context(L);
+	assert(zen_keyring_push_ref(Z, L) == ZEN_KEYRING_OK);
+	return 1;
+}
+
+struct export_sink_fixture {
+	zenroom_t *vm;
+	char bytes[1024];
+	size_t count;
+	size_t stop;
+	bool saw_guarded_value;
+};
+
+static size_t receive_export(void *arg, const unsigned char *data, size_t size) {
+	struct export_sink_fixture *fixture = arg;
+	if(fixture->count == fixture->stop) return 0;
+	if(size >= 4 && !memcmp(data, "QUJD", 4)) {
+		assert_guarded_range(data, 4);
+		assert(((struct keyring_owner *)fixture->vm->keyring_pool)->busy);
+		assert(zen_exec_zencode(fixture->vm, "Given nothing") != SUCCESS);
+		zen_teardown(fixture->vm);
+		assert(fixture->vm->lua);
+		fixture->saw_guarded_value = true;
+	}
+	size_t consumed = size < 3 ? size : 3;
+	if(consumed > fixture->stop - fixture->count) consumed = fixture->stop - fixture->count;
+	assert(consumed <= sizeof(fixture->bytes) - fixture->count);
+	memcpy(fixture->bytes + fixture->count, data, consumed);
+#if defined(__EMSCRIPTEN__)
+	EM_ASM({
+		const destination = Module.keyringFixtureDestination;
+		destination.set(HEAPU8.subarray($0, $0 + $1), $2);
+	}, data, consumed, fixture->count);
+#endif
+	fixture->count += consumed;
+	return consumed;
+}
+
+static void check_egress(zenroom_t *Z) {
+	static const char keys[] =
+		"{\"keyring\":{\"ecdh\":\"IIiTD89L6/sbIvaUc5jAVR88ySigaBXppS5GLUjm7Dv2OLKbNIVdiZ48jpLGskKVDPpukKe4R0A=\","
+		"\"fsp\":\"QUJD\",\"ethereum\":\"0x0abc\",\"issuer\":{\"x\":\"AAE=\",\"y\":\"Ag==\"}}}";
+	static const char expected[] =
+		"{\"keyring\":{\"ecdh\":\"IIiTD89L6/sbIvaUc5jAVR88ySigaBXppS5GLUjm7Dv2OLKbNIVdiZ48jpLGskKVDPpukKe4R0A=\","
+		"\"ethereum\":\"0abc\",\"fsp\":\"QUJD\",\"issuer\":{\"x\":\"AQ==\",\"y\":\"Ag==\"}}}\n";
+	const char *plain = "Given I have a 'keyring'\nThen print keyring";
+	struct zen_keyring_request_inputs request = {.raw = {[ZEN_INPUT_KEYS] = keys}, .egress = {.allow = true}};
+	char output[1024], second[1024], diagnostics[8096] = {0};
+	Z->stdout_buf = output;
+	Z->stdout_len = sizeof(output);
+	Z->stderr_buf = diagnostics;
+	Z->stderr_len = sizeof(diagnostics);
+	Z->stdout_pos = Z->stderr_pos = 0;
+	ingress_arena = Z->keyring_pool;
+	assert(zen_exec_zencode_ingress(Z, plain, &request) == SUCCESS);
+	assert(!strcmp(output, expected));
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	request.raw[ZEN_INPUT_KEYS] = output;
+	Z->stdout_buf = second;
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z, plain, &request) == SUCCESS);
+	assert(!strcmp(second, expected));
+	request.raw[ZEN_INPUT_KEYS] = keys;
+	Z->stdout_buf = output;
+
+	request.raw[ZEN_INPUT_KEYS] = "{\"Alice Person\":{\"keyring\":{\"fsp\":\"QUJD\"}},\"message\":\"ordinary\"}";
+	const char *mine =
+		"Given I am 'Alice Person'\nAnd I have my 'keyring'\n"
+		"And I have a 'string' named 'message'\n"
+		"Then print my 'message'\nAnd print my keyring";
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z, mine, &request) == SUCCESS);
+	assert(!strcmp(output, "{\"Alice_Person\":{\"keyring\":{\"fsp\":\"QUJD\"},\"message\":\"ordinary\"}}\n"));
+	request.raw[ZEN_INPUT_KEYS] = "{\"actor label\":\"Alice Person\",\"Alice Person\":{\"keyring\":{\"fsp\":\"QUJD\"}}}";
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given my name is in a 'string' named 'actor label'\nAnd I have my 'keyring'\nThen print my keyring",
+		&request) == SUCCESS);
+	assert(!strcmp(output, "{\"Alice_Person\":{\"keyring\":{\"fsp\":\"QUJD\"}}}\n"));
+	Z->stdout_pos = 0;
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I am 'Bob'\nAnd I have a 'keyring' in 'Alice Person'\nThen print my keyring",
+		&request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I am 'Bob'\nAnd I have a 'keyring' in 'Alice Person'\nThen print keyring",
+		&request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring' in 'Alice Person'\nThen print keyring", &request) == SUCCESS);
+	assert(!strcmp(output, "{\"keyring\":{\"fsp\":\"QUJD\"}}\n"));
+	Z->stdout_pos = 0;
+
+	request.raw[ZEN_INPUT_KEYS] =
+		"{\"Alice\":{\"keyring\":{\"fsp\":\"QUJD\"}},\"Bob\":{\"keyring\":{\"ethereum\":\"aabb\"}}}";
+	request.prelude = "ZEN.given_steps['tamper fixture owner'] = function() WHO = 'Bob' end";
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I am 'Alice'\nAnd I have a 'keyring' from 'Alice'\n"
+		"And I have a 'keyring' from 'Bob'\nAnd tamper fixture owner\nThen print my keyring",
+		&request) == SUCCESS);
+	assert(!strcmp(output, "{\"Alice\":{\"keyring\":{\"fsp\":\"QUJD\"}}}\n"));
+	request.prelude = NULL;
+	request.raw[ZEN_INPUT_KEYS] = keys;
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z, "Given I have a 'keyring'\nThen print all data", &request) == SUCCESS);
+	assert(!strcmp(output, "[]\n"));
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nIf I verify 'undefined' is found\n"
+		"Then print keyring\nEndif\nThen print all data", &request) == SUCCESS);
+	assert(!strcmp(output, "[]\n"));
+	request.prelude = "ZEN.given_steps['tamper fixture export'] = function() "
+		"AST[#AST].pattern='print keyring'; AST[#AST].id=4 end";
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nAnd tamper fixture export\nIf I verify 'undefined' is found\n"
+		"Then print keyring\nEndif\nThen print all data", &request) == SUCCESS);
+	assert(!strcmp(output, "[]\n"));
+	request.prelude = NULL;
+	const char *denied[] = {
+		"Given I have a 'keyring'\nThen print the 'keyring' as 'string'",
+		"Given I have a 'keyring'\nThen print keyring\nAnd print the 'undefined'",
+		"Given 'keyring' is valid\nThen print keyring",
+		"Given I have a 'keyring'\nWhen I copy 'keyring' to 'renamed'\nThen print 'renamed'",
+	};
+	for(size_t i = 0; i < sizeof(denied) / sizeof(*denied); i++) {
+		Z->stdout_pos = 0;
+		assert(zen_exec_zencode_ingress(Z, denied[i], &request) != SUCCESS);
+		assert(Z->stdout_pos == 0 && ingress_arena->free_count == ingress_arena->total_blocks);
+	}
+	request.prelude = "ZEN.given_steps['fixture public output collision'] = function() OUT.keyring='public' end";
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nAnd fixture public output collision\nThen print keyring",
+		&request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	request.prelude = NULL;
+	request.raw[ZEN_INPUT_KEYS] = "{\"renamed\":{\"fsp\":\"QUJD\"}}";
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring' named 'renamed'\nThen print keyring", &request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	request.raw[ZEN_INPUT_KEYS] = keys;
+	lua_pushcfunction(Z->lua, attach_renamed_reference);
+	lua_setglobal(Z->lua, "attach_renamed_reference");
+	request.prelude = "CONF.heapguard = false; ZEN.given_steps['attach renamed fixture'] = function() "
+		"local ref = attach_renamed_reference(); assert(not pcall(JSON.encode,{renamed={nested=ref}})); "
+		"ACK.initial={nested=ref}; CODEC.initial={name='initial',zentype='d',encoding='string'} end";
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nAnd attach renamed fixture\n"
+		"When I rename 'initial' to 'renamed'\nThen print the 'renamed'", &request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	request.prelude = NULL;
+
+	request.egress.allow = false;
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z, plain, &request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	request.egress.allow = true;
+	Z->stdout_len = sizeof(expected) - 1;
+	memset(output, 'x', sizeof(output));
+	assert(zen_exec_zencode_ingress(Z, plain, &request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	for(size_t i = 0; i < sizeof(output); i++) assert(output[i] == 'x');
+	Z->stdout_len = sizeof(expected);
+	assert(zen_exec_zencode_ingress(Z, plain, &request) == SUCCESS);
+	assert(!strcmp(output, expected));
+	assert(!strstr(diagnostics, "QUJD") && !strstr(diagnostics, "0abc"));
+	Z->stdout_buf = (char *)sfpool_live_sizes(ingress_arena);
+	Z->stdout_len = ingress_arena->total_blocks * sizeof(uint32_t);
+	Z->stdout_pos = 0;
+	request.raw[ZEN_INPUT_KEYS] = "{\"keyring\":{\"fsp\":\"QUJD\"}}";
+	assert(zen_exec_zencode_ingress(Z, plain, &request) != SUCCESS);
+	assert(Z->stdout_pos == 0 && ingress_arena->free_count == ingress_arena->total_blocks);
+	Z->stdout_buf = output;
+	Z->stdout_len = sizeof(output);
+	request.raw[ZEN_INPUT_KEYS] = keys;
+
+	struct export_sink_fixture sink = {.vm = Z, .stop = sizeof(sink.bytes)};
+	request.egress.write = receive_export;
+	request.egress.context = &sink;
+#if defined(__EMSCRIPTEN__)
+	EM_ASM({Module.keyringFixtureDestination = new Uint8Array($0);}, sizeof(sink.bytes));
+#endif
+	assert(zen_exec_zencode_ingress(Z, plain, &request) == SUCCESS);
+	assert(sink.count == sizeof(expected) - 1 && sink.saw_guarded_value);
+	assert(!memcmp(sink.bytes, expected, sink.count));
+#if defined(__EMSCRIPTEN__)
+	assert(EM_ASM_INT({
+		const data = Module.keyringFixtureDestination;
+		for (let i = 0; i < $1; ++i) if (data[i] !== HEAPU8[$0 + i]) return 0;
+		return 1;
+	}, expected, sizeof(expected) - 1));
+#endif
+	sink.count = 0;
+	sink.stop = 16;
+	assert(zen_exec_zencode_ingress(Z, plain, &request) != SUCCESS);
+	assert(sink.count == 16 && !memcmp(sink.bytes, expected, 16));
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	Z->stdout_buf = Z->stderr_buf = NULL;
+	Z->stdout_len = Z->stderr_len = Z->stdout_pos = Z->stderr_pos = 0;
+	request.egress.write = NULL;
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+	int pipefd[2];
+	int saved_stdout = dup(STDOUT_FILENO);
+	assert(saved_stdout >= 0);
+	fflush(stdout);
+	assert(pipe(pipefd) == 0 && dup2(pipefd[1], STDOUT_FILENO) == STDOUT_FILENO);
+	assert(close(pipefd[1]) == 0);
+	assert(zen_exec_zencode_ingress(Z, plain, &request) == SUCCESS);
+	assert(dup2(saved_stdout, STDOUT_FILENO) == STDOUT_FILENO);
+	ssize_t bytes = read(pipefd[0], output, sizeof(output));
+	assert(bytes == sizeof(expected) - 1 && !memcmp(output, expected, (size_t)bytes));
+	assert(close(pipefd[0]) == 0);
+	assert(pipe(pipefd) == 0 && dup2(pipefd[1], STDOUT_FILENO) == STDOUT_FILENO);
+	assert(close(pipefd[0]) == 0 && close(pipefd[1]) == 0);
+	assert(zen_exec_zencode_ingress(Z, plain, &request) != SUCCESS);
+	assert(dup2(saved_stdout, STDOUT_FILENO) == STDOUT_FILENO && close(saved_stdout) == 0);
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+#endif
+	puts("keyring egress: explicit authorization, owner, fixtures, denials, buffers and sink failures passed");
+}
+
+static void check_egress_actor_selectors(zenroom_t *Z) {
+	const char *rejected_actors[] = {
+		"Given I have a 'fixture alias' named 'other label'\n"
+		"And my name is in 'string' named 'fsp' in 'other label'\nThen print my keyring",
+		"Given I have a 'fixture alias' named 'other label'\n"
+		"And my name is in 'string' named 'fsp' in 'other label'\nAnd I have my 'keyring'\nThen print my keyring",
+	};
+	static const char wire_marker[] = "RklYVFVSRV9HVUFSREVEX0FDVE9S";
+	static const char decoded_marker[] = "FIXTURE_GUARDED_ACTOR";
+	char output[512], diagnostics[8096];
+	Z->stdout_buf = output;
+	Z->stdout_len = sizeof(output);
+	Z->stderr_buf = diagnostics;
+	Z->stderr_len = sizeof(diagnostics);
+	struct zen_keyring_request_inputs request = {
+		.raw = {
+			[ZEN_INPUT_EXTRA] = "{\"other label\":{\"fsp\":\"RklYVFVSRV9HVUFSREVEX0FDVE9S\"}}",
+			[ZEN_INPUT_DATA] = "{\"Public actor decoy\":{\"keyring\":{\"fsp\":\"Ag==\"}}}",
+		},
+		.prelude = "ZEN.schemas.fixture_alias = ZEN.schemas.keyring",
+	};
+	for(size_t i = 0; i < sizeof(rejected_actors) / sizeof(*rejected_actors); i++) {
+		request.egress.allow = i != 0;
+		Z->stdout_pos = Z->stderr_pos = 0;
+		memset(output, 'x', sizeof(output));
+		diagnostics[0] = '\0';
+		assert(zen_exec_zencode_ingress(Z, rejected_actors[i], &request) != SUCCESS);
+		assert(Z->stdout_pos == 0 && Z->keyring_pool->free_count == Z->keyring_pool->total_blocks);
+		for(size_t j = 0; j < sizeof(output); j++) assert(output[j] == 'x');
+		assert(Z->stderr_pos && strstr(diagnostics, "error"));
+		assert(!strstr(diagnostics, wire_marker) && !strstr(diagnostics, decoded_marker));
+	}
+	Z->stdout_pos = Z->stderr_pos = 0;
+	diagnostics[0] = '\0';
+	request.egress.allow = true;
+	request.prelude = NULL;
+	request.raw[ZEN_INPUT_EXTRA] = request.raw[ZEN_INPUT_DATA] = NULL;
+	request.raw[ZEN_INPUT_KEYS] = "{\"actor label\":\"Alice Person\",\"Alice Person\":{\"keyring\":{\"fsp\":\"QUJD\"}}}";
+	assert(zen_exec_zencode_ingress(Z,
+		"Given my name is in a 'string' named 'actor label'\nAnd I have my 'keyring'\nThen print my keyring",
+		&request) == SUCCESS);
+	assert(!strcmp(output, "{\"Alice_Person\":{\"keyring\":{\"fsp\":\"QUJD\"}}}\n"));
+	assert(!strstr(diagnostics, "QUJD"));
+	Z->stdout_buf = Z->stderr_buf = NULL;
+	Z->stdout_len = Z->stderr_len = Z->stdout_pos = Z->stderr_pos = 0;
+	puts("keyring egress: protected actor selectors rejected across origins and public actor retry passed");
+}
+
+static void check_egress_literal_and_order(zenroom_t *Z) {
+	static const char keys[] =
+		"{\"Alice\":{\"keyring\":{\"fsp\":\"QUJD\"}},\"keyring\":{\"fsp\":\"QUJD\"},"
+		"\"aaa\":\"first\",\"seed\":\"ordinary\",\"selector\":\"keyring\"}";
+	const char *const literal[] = {
+		"Given I have a 'keyring'\nThen print 'keyring'",
+		"Given I have a 'keyring'\nThen print the 'keyring'",
+	};
+	struct zen_keyring_request_inputs request = {.raw = {[ZEN_INPUT_KEYS] = keys}, .egress = {.allow = true}};
+	char output[512], diagnostics[8096];
+	Z->stdout_buf = output;
+	Z->stdout_len = sizeof(output);
+	Z->stderr_buf = diagnostics;
+	Z->stderr_len = sizeof(diagnostics);
+	Z->stderr_pos = 0;
+	for(size_t i = 0; i < sizeof(literal) / sizeof(*literal); i++) {
+		Z->stdout_pos = 0;
+		assert(zen_exec_zencode_ingress(Z, literal[i], &request) == SUCCESS);
+		assert(!strcmp(output, "{\"keyring\":{\"fsp\":\"QUJD\"}}\n"));
+	}
+	request.egress.allow = false;
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z, literal[1], &request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	request.egress.allow = true;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nAnd I have a 'string' named 'selector'\n"
+		"Then print object named by 'selector'", &request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	request.prelude = "ZEN.given_steps['invoke generic fixture'] = function() ZEN.then_steps[\"print ''\"]('keyring') end";
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nAnd invoke generic fixture\nThen print all data", &request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	request.prelude = "ZEN.given_steps['rewrite fixture print name'] = function() AST[#AST].args[1]='keyring' end";
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nAnd rewrite fixture print name\nThen print the 'aaa'", &request) != SUCCESS);
+	assert(Z->stdout_pos == 0);
+	request.prelude = NULL;
+
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a valid 'keyring' from 'Alice'\nThen print all data", &request) == SUCCESS);
+	assert(!strcmp(output, "[]\n"));
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nAnd I have a 'string' named 'seed'\n"
+		"And I have a 'string' named 'aaa'\n"
+		"If I verify 'seed' is found\nThen print the 'keyring'\nEndif\n"
+		"Then print the 'seed'\nAnd print the 'aaa'", &request) == SUCCESS);
+	assert(!strcmp(output, "{\"aaa\":\"first\",\"keyring\":{\"fsp\":\"QUJD\"},\"seed\":\"ordinary\"}\n"));
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I have a 'keyring'\nIf I verify 'absent' is found\n"
+		"Then print the 'keyring'\nEndif\nThen print all data", &request) == SUCCESS);
+	assert(!strcmp(output, "[]\n"));
+
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I am 'Alice'\nAnd I have my 'keyring'\nAnd I have a 'string' named 'aaa'\n"
+		"And I have a 'string' named 'seed'\n"
+		"Then print my 'aaa'\nAnd print my 'seed'\nAnd print my 'keyring'", &request) == SUCCESS);
+	assert(!strcmp(output, "{\"Alice\":{\"aaa\":\"first\",\"keyring\":{\"fsp\":\"QUJD\"},\"seed\":\"ordinary\"}}\n"));
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Given I am 'Alice'\nAnd I have my 'keyring'\nAnd I have a 'string' named 'seed'\n"
+		"Then print the 'seed'\nAnd print keyring\nAnd print my 'keyring'", &request) == SUCCESS);
+	assert(!strcmp(output, "{\"Alice\":{\"keyring\":{\"fsp\":\"QUJD\"}},\"keyring\":{\"fsp\":\"QUJD\"},\"seed\":\"ordinary\"}\n"));
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z,
+		"Rule output sorting false\nGiven I have a 'keyring'\nAnd I have a 'string' named 'seed'\n"
+		"Then print the 'seed'\nAnd print keyring", &request) == SUCCESS);
+	assert(!strcmp(output, "{\"seed\":\"ordinary\",\"keyring\":{\"fsp\":\"QUJD\"}}\n"));
+	assert(!strstr(diagnostics, "QUJD"));
+	Z->stdout_buf = Z->stderr_buf = NULL;
+	Z->stdout_len = Z->stderr_len = Z->stdout_pos = Z->stderr_pos = 0;
+	puts("keyring egress: literal statements, guarded Given from, executed conditionals and exact JSON order passed");
+}
+
+static void check_ingress_encodings(zenroom_t *Z) {
+	const struct {
+		const char *name;
+		size_t width;
+	} fixtures[] = {
+		{"ecdh", 32}, {"es256", 32}, {"credential", 48}, {"bbs", 48},
+		{"bbs shake", 48}, {"pvss", 48}, {"reflow", 48}, {"dilithium", 2528},
+		{"mayo", 40}, {"mldsa44", 2560}, {"schnorr", 32}, {"kyber", 1632},
+		{"mlkem512", 1632}, {"rsa", 1280}, {"ntrup", 1763}, {"fsp", 32}
+	};
+	char *synthetic = malloc(34000);
+	assert(synthetic);
+	char *at = synthetic;
+	at += sprintf(at, "{\"keyring\":{");
+	for(size_t i = 0; i < sizeof(fixtures) / sizeof(*fixtures); i++) {
+		at += sprintf(at, "\"%s\":\"", fixtures[i].name);
+		for(size_t rem = fixtures[i].width; rem >= 3; rem -= 3) {
+			memcpy(at, "QUFB", 4);
+			at += 4;
+		}
+		const char *tail = fixtures[i].width % 3 == 1 ? "QQ==" :
+				   fixtures[i].width % 3 == 2 ? "QUE=" : "";
+		at += sprintf(at, "%s\",", tail);
+	}
+	at += sprintf(at, "\"ethereum\":\"00ab\",\"issuer\":{\"x\":\"AQ==\",\"y\":\"Ag==\"},"
+		"\"eddsa\":\"112\",\"bitcoin\":\"KwFfpDsaF7yxCELuyrH9gP5XL7TAt5b9HPWC1xCQbmrxvhJgMQHb\","
+		"\"testnet\":\"cMcfH8sRgBgDMfpBNG6H3haaxLkaYXgqMRef8Nev6tWyBSNr6c3n\"}}");
+	assert(at < synthetic + 34000);
+	const struct zen_keyring_path_part path[] = {{"keyring", 0}};
+	const struct zen_keyring_route route = {.path = path, .depth = 1};
+	const char *const input[ZEN_INPUT_COUNT] = {NULL, NULL, synthetic};
+	struct zen_keyring_ingress ordinary;
+	ingress_arena = Z->keyring_pool;
+	assert(zen_keyring_enter(Z, ZEN_KEYRING_REQUEST));
+	ingress_decodes = 0;
+	assert(zen_keyring_ingest(Z, input, &route, 1, &ordinary) == ZEN_KEYRING_OK);
+	assert(!strcmp(ordinary.ordinary[ZEN_INPUT_KEYS], "{}") && ordinary.present == 1);
+	assert(ingress_decodes == ZEN_KEYRING_TYPE_COUNT);
+	assert(ingress_arena->free_count == 1);
+	const struct keyring_owner *owner = (const struct keyring_owner *)Z->keyring_pool;
+	assert_guarded_range((const unsigned char *)owner->map, sizeof(*owner->map));
+	for(size_t i = 0; i < ZEN_KEYRING_TYPE_COUNT; i++) {
+		const struct keyring_slot *slot = &owner->map->slots[i];
+		assert_guarded_range(slot->data, slot->first_len + slot->second_len);
+		switch(i) {
+		case ZEN_KEYRING_EDDSA:
+			assert(slot->first_len == 3 && slot->data[0] == 0 && slot->data[1] == 0 && slot->data[2] == 1);
+			break;
+		case ZEN_KEYRING_BITCOIN: case ZEN_KEYRING_TESTNET:
+			assert(slot->first_len == 32);
+			for(size_t j = 0; j < slot->first_len; j++) assert(slot->data[j] == j + 1);
+			break;
+		case ZEN_KEYRING_ETHEREUM:
+			assert(slot->first_len == 2 && slot->data[0] == 0 && slot->data[1] == 0xab);
+			break;
+		case ZEN_KEYRING_ISSUER:
+			assert(slot->first_len == 1 && slot->second_len == 1);
+			assert(slot->data[0] == 1 && slot->data[1] == 2);
+			break;
+		default:
+			for(size_t j = 0; j < slot->first_len; j++) assert(slot->data[j] == 'A');
+			break;
+		}
+	}
+	assert(owner->map->slots[ZEN_KEYRING_MLDSA44].first_len == 2560);
+	zen_keyring_ingress_release(&ordinary);
+	zen_keyring_request_cleanup(Z);
+	zen_keyring_leave(Z, ZEN_KEYRING_REQUEST, true);
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	const struct zen_keyring_request_inputs all = {
+		.raw = {[ZEN_INPUT_KEYS] = synthetic}, .egress = {.allow = true}
+	};
+	char *final = malloc(34000);
+	assert(final);
+	Z->stdout_buf = final;
+	Z->stdout_len = 34000;
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z, "Given I have a 'keyring'\nThen print keyring", &all) == SUCCESS);
+	assert(Z->stdout_pos > ZEN_KEYRING_BLOCK_SIZE);
+	assert(strstr(final, "\"eddsa\":\"112\"") && strstr(final, "\"issuer\":{\"x\":\"AQ==\",\"y\":\"Ag==\"}"));
+	assert(strstr(final, "\"bitcoin\":\"KwFfpDsaF7yxCELuyrH9gP5XL7TAt5b9HPWC1xCQbmrxvhJgMQHb\""));
+	Z->stdout_buf = NULL;
+	Z->stdout_len = Z->stdout_pos = 0;
+	const char *const roundtrip[ZEN_INPUT_COUNT] = {NULL, NULL, final};
+	assert(zen_keyring_enter(Z, ZEN_KEYRING_REQUEST));
+	ingress_decodes = 0;
+	assert(zen_keyring_ingest(Z, roundtrip, &route, 1, &ordinary) == ZEN_KEYRING_OK);
+	assert(ingress_decodes == ZEN_KEYRING_TYPE_COUNT && ingress_arena->free_count == 1);
+	zen_keyring_ingress_release(&ordinary);
+	zen_keyring_request_cleanup(Z);
+	zen_keyring_leave(Z, ZEN_KEYRING_REQUEST, true);
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	free(final);
+	free(synthetic);
+	puts("keyring ingress: all 21 key types and first decode allocations stayed in the owning arena");
+}
+
+static void check_ingress_rollback(zenroom_t *Z) {
+	const struct zen_keyring_path_part path[] = {{"label one", 0}};
+	const struct zen_keyring_route route = {.path = path, .depth = 1};
+	const char *good = "{\"label one\":{\"fsp\":\"QUJD\"},\"space name\":1}";
+	const char *bad[] = {
+		"{\"space_name\":2}",
+		"{\"label_one\":{}}",
+		"{\"bad\":01x}",
+		"{\"bad\":\"\\uD800\"}",
+		"{\"bad\\u005c\\u006cabel\":1}",
+		"{\"bad\":[1,]}",
+		"{\"bad\":null} trailing",
+		"   \n",
+	};
+	struct zen_keyring_ingress ordinary;
+	ingress_arena = Z->keyring_pool;
+	assert(zen_keyring_enter(Z, ZEN_KEYRING_REQUEST));
+	for(size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+		const char *input[ZEN_INPUT_COUNT] = { good, NULL, bad[i] };
+		assert(zen_keyring_ingest(Z, input, &route, 1, &ordinary) ==
+		       (i < 2 ? ZEN_KEYRING_DUPLICATE : ZEN_KEYRING_INVALID));
+		assert(ingress_arena->free_count == ingress_arena->total_blocks);
+		assert(ordinary.present == 0 && !ordinary.ordinary[0] && !ordinary.ordinary[2]);
+	}
+	const char *invalid_ring[] = {
+		"{\"label one\":{\"fsp\":\"QUJD\",\"signature\":\"AA==\"}}",
+		"{\"label one\":{\"fsp\":\"QUJD\",\"issuer\":{\"x\":\"AQ==\"}}}",
+		"{\"label one\":{\"fsp\":\"QUJD\",\"rsa\":\"AA==\"}}",
+		"{\"label one\":{\"fsp\":\"QUJD\",\"eddsa\":\"0OIl\"}}",
+		"{\"label one\":{\"fsp\":\"QUJD\",\"ethereum\":\"a\"}}",
+		"{\"label one\":{\"fsp\":\"QUJD\",\"ecdh\":false}}",
+		"{\"label one\":[{\"fsp\":\"QUJD\"}]}",
+		"{\"label one\":null}",
+	};
+	for(size_t i = 0; i < sizeof(invalid_ring) / sizeof(*invalid_ring); i++) {
+		const char *input[ZEN_INPUT_COUNT] = {NULL, invalid_ring[i], NULL};
+		assert(zen_keyring_ingest(Z, input, &route, 1, &ordinary) == ZEN_KEYRING_INVALID);
+		assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	}
+	const char *const wif_input[ZEN_INPUT_COUNT] = {NULL, NULL,
+		"{\"label one\":{\"bitcoin\":\"KwFfpDsaF7yxCELuyrH9gP5XL7TAt5b9HPWC1xCQbmrxvhJgMQHb\"}}"};
+	const char *const bad_wif[ZEN_INPUT_COUNT] = {NULL, NULL,
+		"{\"label one\":{\"bitcoin\":\"KwFfpDsaF7yxCELuyrH9gP5XL7TAt5b9HPWC1xCQbmrxvhJgMQH1\"}}"};
+	assert(zen_keyring_ingest(Z, bad_wif, &route, 1, &ordinary) == ZEN_KEYRING_WRITE_FAILED);
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	for(unsigned int fail = 1; fail <= 3; fail++) {
+		ingress_allocations = 0;
+		ingress_fail_at = fail;
+		assert(zen_keyring_ingest(Z, wif_input, &route, 1, &ordinary) == ZEN_KEYRING_FULL);
+		assert(ingress_allocations == fail);
+		assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	}
+	ingress_fail_at = 0;
+	const size_t digits = (ZEN_KEYRING_BLOCK_SIZE / 3 + 1) * 4;
+	static const char prefix[] = "{\"label one\":{\"fsp\":\"";
+	static const char suffix[] = "\"}}";
+	char *large = malloc(sizeof(prefix) - 1 + digits + sizeof(suffix));
+	assert(large);
+	memcpy(large, prefix, sizeof(prefix) - 1);
+	memset(large + sizeof(prefix) - 1, 'A', digits);
+	memcpy(large + sizeof(prefix) - 1 + digits, suffix, sizeof(suffix));
+	const char *const oversized[ZEN_INPUT_COUNT] = {large, NULL, NULL};
+	assert(zen_keyring_ingest(Z, oversized, &route, 1, &ordinary) == ZEN_KEYRING_TOO_LARGE);
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	free(large);
+	const char *const empty[ZEN_INPUT_COUNT] = {"", NULL,
+		"{\"label one\":{}}{\"container\":{\"keyring\":{\"unused\":\"SYNTHETIC\"},\"ok\":true}}"};
+	assert(zen_keyring_ingest(Z, empty, &route, 1, &ordinary) == ZEN_KEYRING_OK);
+	assert(ordinary.present == 1 && !ordinary.ordinary[0] && !ordinary.ordinary[1]);
+	assert(!strcmp(ordinary.ordinary[2], "{}{\"container\":{\"ok\":true}}"));
+	zen_keyring_ingress_release(&ordinary);
+	zen_keyring_request_cleanup(Z);
+	zen_keyring_leave(Z, ZEN_KEYRING_REQUEST, true);
+	assert(ingress_arena->free_count == ingress_arena->total_blocks);
+	puts("keyring ingress: empty and concatenated inputs, collisions, malformed data and allocation rollback passed");
+}
+
 int main(void) {
 	const char *conf = "verbose=0,"
 		"rngseed=hex:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
@@ -565,6 +1326,16 @@ int main(void) {
 				   0, &fixture) == ZEN_KEYRING_EXPIRED);
 	check_lifetime(Z, other);
 	check_diagnostic_lifetime(Z);
+	zenroom_t *ingress = zen_init(conf, NULL, NULL);
+	assert(ingress);
+	check_ingress_runtime(ingress, conf);
+	check_ingress_validation(ingress);
+	check_ingress_encodings(ingress);
+	check_ingress_rollback(ingress);
+	check_egress(ingress);
+	check_egress_actor_selectors(ingress);
+	check_egress_literal_and_order(ingress);
+	zen_teardown(ingress);
 	check_teardown_lifetime(other);
 	check_teardown_lifetime(Z);
 	puts("keyring lifetime: teardown revoked slots before Lua finalizers");

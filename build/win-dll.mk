@@ -17,6 +17,13 @@ ldflags += -Wl,--exclude-symbols=zen_keyring_store_matches,--exclude-symbols=zen
 ldflags += -Wl,--exclude-symbols=zen_keyring_push_ref,--exclude-symbols=zen_keyring_ref_check,--exclude-symbols=zen_keyring_presence_authority
 ldflags += -Wl,--exclude-symbols=zen_keyring_enter,--exclude-symbols=zen_keyring_leave,--exclude-symbols=zen_keyring_wrap_zencode
 ldflags += -Wl,--exclude-symbols=zen_keyring_request_cleanup
+ldflags += -Wl,--exclude-symbols=zen_exec_zencode_ingress,--exclude-symbols=zen_keyring_ingest,--exclude-symbols=zen_keyring_ingress_release
+ldflags += -Wl,--exclude-symbols=zen_keyring_deny_ingress,--exclude-symbols=zen_keyring_import_ready
+ldflags += -Wl,--exclude-symbols=zen_keyring_import_slot,--exclude-symbols=zen_keyring_import_commit,--exclude-symbols=zen_keyring_decode_slot
+ldflags += -Wl,--exclude-symbols=zen_keyring_resolve_binding,--exclude-symbols=zen_keyring_free_bindings
+ldflags += -Wl,--exclude-symbols=zen_guarded_pcall,--exclude-symbols=zen_keyring_prepare_export,--exclude-symbols=zen_keyring_send_output
+ldflags += -Wl,--exclude-symbols=zen_keyring_wire_name,--exclude-symbols=zen_keyring_wire_encoding,--exclude-symbols=zen_keyring_select_export_actor
+ldflags += -Wl,--exclude-symbols=zen_keyring_public_json,--exclude-symbols=zen_keyring_emit_value,--exclude-symbols=zen_keyring_emit_label,--exclude-symbols=zen_keyring_stdout_write
 ldflags += -Wl,--exclude-symbols=lua_sealuserdata,--exclude-symbols=lua_issealeduserdata,--exclude-symbols=lua_getsealedfield,--exclude-symbols=lua_mainthread
 ldadd += -l:libm.a -l:libpthread.a -lssp -lbcrypt -Wl,--out-implib,libzenroom_dll.lib
 ldadd += -lstdc++

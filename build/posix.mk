@@ -126,7 +126,7 @@ check-keyring-pool: deps ${ZEN_SOURCES} ${milagro_core} ${luasrc}/liblua.a
 		-Wl,--wrap=getrandom,--wrap=munmap
 	"${keyring_pool_exe}"
 	${zenroom_cc} ${cflags} -c test/api/keyring_layout.c -o "${keyring_layout_obj}"
-	${cc} ${cflags} "${keyring_layout_obj}" -o "${keyring_layout_exe}"
+	${cc} ${cflags} "${keyring_layout_obj}" src/zen_keyring_ingress.o src/zen_keyring_egress.o src/base58.o ${milagro_core} -o "${keyring_layout_exe}"
 	"${keyring_layout_exe}"
 	${zenroom_cc} ${cflags} -c test/api/keyring_guard.c -o build/Zenroom-keyring-guard.o
 	${cxx} ${cflags} $(filter-out src/zen_keyring_pool.o,${ZEN_SOURCES}) build/Zenroom-keyring-guard.o \

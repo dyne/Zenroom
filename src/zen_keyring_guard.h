@@ -7,6 +7,8 @@
 #include <lua.h>
 #include <zen_keyring_pool.h>
 
+HEDLEY_PRIVATE int zen_guarded_pcall(lua_State *L, int nargs, int nresults);
+
 /* These entry points are called by trusted C code. The reference itself has
  * no authority to choose a slot, run a native operation or export a secret.
  */
