@@ -46,6 +46,12 @@ static int db_getregistry (lua_State *L) {
 
 static int db_getmetatable (lua_State *L) {
   luaL_checkany(L, 1);
+  if (lua_issealeduserdata(L, 1)) {
+    if (luaL_getmetafield(L, 1, "__metatable") != LUA_TNIL)
+      return 1;
+    lua_pushnil(L);
+    return 1;
+  }
   if (!lua_getmetatable(L, 1)) {
     lua_pushnil(L);  /* no metatable */
   }
@@ -57,7 +63,8 @@ static int db_setmetatable (lua_State *L) {
   int t = lua_type(L, 2);
   luaL_argexpected(L, t == LUA_TNIL || t == LUA_TTABLE, 2, "nil or table");
   lua_settop(L, 2);
-  lua_setmetatable(L, 1);
+  if (!lua_setmetatable(L, 1))
+    return luaL_error(L, "cannot change a sealed userdata's metatable");
   return 1;  /* return 1st argument */
 }
 

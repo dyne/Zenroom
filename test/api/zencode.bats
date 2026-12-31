@@ -124,6 +124,21 @@ EOF
     assert_line --partial "Abort on error code"
 }
 
+@test "ZENCODE API :: overlong configuration is rejected without echoing its contents" {
+    conf="$(printf '%-512s' 'verbose=0,')memblocksize=0"
+    run env LD_LIBRARY_PATH=$R ./zenroom_exec "print('unexpected')" "$conf" "" "" "" ""
+    [ "$status" -ne 0 ]
+    assert_line --partial "Configuration exceeds 512 bytes"
+    refute_output --partial "memblocksize=0"
+    refute_output --partial "unexpected"
+
+    run "$R/zenroom" -c "$conf" <<< "print('unexpected')"
+    [ "$status" -ne 0 ]
+    assert_line --partial "Configuration exceeds 512 bytes"
+    refute_output --partial "memblocksize=0"
+    refute_output --partial "unexpected"
+}
+
 @test "ZENCODE API :: zenroom_exec rejects malformed rngseed cleanly" {
     seed="g$(printf '%0127d' 0)"
     conf="rngseed=hex:${seed}"

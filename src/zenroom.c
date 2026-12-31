@@ -52,7 +52,7 @@
 #include <zenroom.h>
 #include <zen_memory.h>
 #include <zen_octet.h>
-#include <zen_keyring_pool.h>
+#include <zen_keyring_guard.h>
 
 // hex2oct used to import hex sequence into rng seed
 #include <encoding.h>
@@ -156,6 +156,7 @@ static int zen_init_pmain(lua_State *L) {
 	zen_require_override(L,0);
 	if(!zen_lua_init(L))
 		return luaL_error(L, "Initialisation of lua scripts failed");
+	zen_keyring_wrap_zencode(L);
 
 	if(Z->logformat == LOG_JSON && luaL_dostring(L, "CONF.debug.format='compact'"))
 		return lua_error(L);
@@ -223,9 +224,8 @@ static void zen_init_defaults(zenroom_t *ZZ) {
 	ZZ->str_maxmem[2] = '2';
 	ZZ->str_maxmem[3] = '4';
 	ZZ->str_maxmem[4] = '\0';
-	// Retain the legacy pool configuration for keyring storage.
-	ZZ->sfpool_blocknum = 64;
-	ZZ->sfpool_blocksize = 256;
+	ZZ->sfpool_blocknum = ZEN_KEYRING_BLOCK_COUNT;
+	ZZ->sfpool_blocksize = ZEN_KEYRING_BLOCK_SIZE;
 }
 
 zenroom_t *zen_init(const char *conf, const char *keys, const char *data) {
@@ -241,12 +241,7 @@ zenroom_t *zen_init_extra(const char *conf, const char *keys, const char *data,
 	}
 	zen_init_defaults(ZZ);
 
-	if(conf) {
-		if( ! zen_conf_parse(ZZ, conf) ) { // stb parsing
-			_err( "Error parsing configuration: %s\n", conf);
-			goto fail;
-		}
-	}
+	if(conf && !zen_conf_parse(ZZ, conf)) goto fail;
 
 	if(!zen_keyring_pool_setup(ZZ)) {
 		_err("%s: keyring pool initialization failed\n", __func__);
@@ -273,6 +268,8 @@ zenroom_t *zen_init_extra(const char *conf, const char *keys, const char *data,
 	  _err( "%s: Lua newstate creation failed\n", __func__);
 	  goto fail;
 	}
+	void *pending_exec = NULL;
+	memcpy(lua_getextraspace(ZZ->lua), &pending_exec, sizeof(pending_exec));
 
 	// The Lua state already has room for these two stack entries.
 	lua_atpanic(ZZ->lua, &zen_lua_panic);
@@ -300,6 +297,7 @@ fail:
 
 void zen_teardown(zenroom_t *ZZ) {
 	if(!ZZ) return;
+	if(!zen_keyring_enter(ZZ, ZEN_KEYRING_CLOSE)) return;
 	lua_State *L = (lua_State*)ZZ->lua;
 	if(L) {
 		notice(L,"Zenroom teardown.");
@@ -318,45 +316,124 @@ void zen_teardown(zenroom_t *ZZ) {
 		lua_close(L);
 	}
 	ZZ->lua = NULL;
-	// Lua finalizers can still release keyring blocks during close.
+	// Finalizers ran with all keyring references revoked.
 	zen_keyring_pool_release(ZZ);
 	if(ZEN == ZZ) ZEN = NULL;
 	free(ZZ);
 }
 
-HEDLEY_NON_NULL(1,2)
+struct zen_exec_args {
+	const char *script;
+	const char *stage_error;
+	bool zencode;
+	lua_Hook hook;
+	int hook_mask;
+	int hook_count;
+	int gc_running;
+};
+
+static struct zen_exec_args *take_exec_args(lua_State *L) {
+	struct zen_exec_args *args;
+	struct zen_exec_args *empty = NULL;
+	memcpy(&args, lua_getextraspace(L), sizeof(args));
+	memcpy(lua_getextraspace(L), &empty, sizeof(empty));
+	return args;
+}
+
+static void restore_exec_callbacks(lua_State *L, const struct zen_exec_args *args) {
+	if(args->hook) lua_sethook(L, args->hook, args->hook_mask, args->hook_count);
+	if(args->gc_running) lua_gc(L, LUA_GCRESTART);
+}
+
+static int zen_exec_pmain(lua_State *L) {
+	if(L != lua_mainthread(L) || lua_gettop(L) != 0)
+		return luaL_error(L, "invalid native execution entry");
+	struct zen_exec_args *args = take_exec_args(L);
+	if(!args) return luaL_error(L, "invalid native execution entry");
+	restore_exec_callbacks(L, args);
+
+	lua_pushglobaltable(L);
+	if(!lua_istable(L, -1)) return luaL_error(L, "invalid runtime globals");
+	lua_pushliteral(L, "CODE");
+	if(args->script && *args->script) lua_pushstring(L, args->script);
+	else lua_pushnil(L);
+	lua_rawset(L, -3);
+	lua_pop(L, 1);
+	if(!args->script) return luaL_error(L, "NULL string as script argument");
+	if(!*args->script) return luaL_error(L, "Empty string as script argument");
+	if(!args->zencode) {
+		if(luaL_loadstring(L, args->script) != LUA_OK) return lua_error(L);
+		lua_call(L, 0, LUA_MULTRET);
+		return lua_gettop(L);
+	}
+
+	static const struct {
+		const char *code;
+		const char *diagnostic;
+		bool takes_script;
+	} stages[] = {
+		{"local _res, _err <const> = pcall(function() ZEN:begin() end)\n"
+		 "if not _res then exitcode(4) ZEN.OK = false error(_err,2) end", "Zencode init error", false},
+		{"local script <const> = ...\n"
+		 "local _res, _err <const> = pcall(function() ZEN:parse(CONF.code.encoding.fun(script)) end)\n"
+		 "if not _res then exitcode(3) ZEN.OK = false error(_err,2) end", "Zencode parser error", true},
+		{"local _res, _err <const> = pcall(function() ZEN:run() end)\n"
+		 "if not _res then exitcode(2) ZEN.OK = false error(_err,2) end", "Zencode runtime error", false},
+	};
+	for(size_t i = 0; i < sizeof(stages) / sizeof(*stages); i++) {
+		args->stage_error = stages[i].diagnostic;
+		if(luaL_loadstring(L, stages[i].code) != LUA_OK) return lua_error(L);
+		if(stages[i].takes_script) lua_pushstring(L, args->script);
+		lua_call(L, stages[i].takes_script ? 1 : 0, 0);
+	}
+	return 0;
+}
+
+static int zen_exec_protected(zenroom_t *Z, const char *script, bool zencode) {
+	lua_State *L = Z->lua;
+	if(!zen_keyring_enter(Z, ZEN_KEYRING_REQUEST)) return ERR_GENERIC;
+	const char *initial_error = zencode ? "Zencode init error" : "Lua script error:";
+	struct zen_exec_args args = { .script = script, .stage_error = initial_error, .zencode = zencode };
+	const int top = lua_gettop(L);
+	int status = LUA_ERRMEM;
+	args.gc_running = lua_gc(L, LUA_GCISRUNNING);
+	if(args.gc_running >= 0 && lua_checkstack(L, 1) && lua_gc(L, LUA_GCSTOP) == 0) {
+		args.hook = lua_gethook(L);
+		args.hook_mask = lua_gethookmask(L);
+		args.hook_count = lua_gethookcount(L);
+		if(args.hook) lua_sethook(L, NULL, 0, 0);
+		/* No Lua hook or finalizer runs until the native entry consumes this
+		 * pointer. The main thread's extra space is never exposed to Lua. */
+		struct zen_exec_args *pending = &args;
+		memcpy(lua_getextraspace(L), &pending, sizeof(pending));
+		lua_pushcfunction(L, zen_exec_pmain);
+		status = lua_pcall(L, 0, LUA_MULTRET, 0);
+		if(take_exec_args(L)) restore_exec_callbacks(L, &args);
+	}
+	/* Lua non-local errors return here before any error reporting or reuse. */
+	zen_keyring_request_cleanup(Z);
+	if(status == LUA_OK) {
+		func(L, "%s", zencode ? "Zencode successfully executed" : "Lua script successfully executed");
+		Z->exitcode = SUCCESS;
+	} else {
+		const char *error = lua_gettop(L) > top && lua_type(L, -1) == LUA_TSTRING
+			? lua_tostring(L, -1) : "Lua execution failed";
+		zerror(L, "%s", args.stage_error);
+		zerror(L, "%s", error);
+		lua_settop(L, top);
+		if(!zencode) zerror(L, "Execution aborted");
+		if(zencode || Z->exitcode == SUCCESS) Z->exitcode = ERR_GENERIC;
+	}
+	int exitcode = Z->exitcode;
+	zen_keyring_leave(Z, ZEN_KEYRING_REQUEST, status == LUA_OK);
+	return exitcode;
+}
+
+HEDLEY_NON_NULL(1)
 int zen_exec_zencode(zenroom_t *ZZ, const char *script) {
 	HEDLEY_ASSUME(ZZ!=NULL);
 	HEDLEY_ASSUME(ZZ->lua!=NULL);
-  lua_State* L = (lua_State*)ZZ->lua;
-  // introspection on code being executed
-  zen_setenv(L,"CODE",(char*)script);
-  ZZ->exitcode = luaL_dostring
-	(L,"local _res, _err <const> = pcall( function() ZEN:begin() end)\n"
-	 "if not _res then exitcode(4) ZEN.OK = false error(_err,2) end\n");
-  if(ZZ->exitcode != SUCCESS) {
-	zerror(L, "Zencode init error");
-	zerror(L, "%s", lua_tostring(L, -1));
-	return ZZ->exitcode;
-  }
-  ZZ->exitcode = luaL_dostring
-	(L,"local _res, _err <const> = pcall( function() ZEN:parse(CONF.code.encoding.fun(CODE)) end)\n"
-	 "if not _res then exitcode(3) ZEN.OK = false error(_err,2) end\n");
-  if(ZZ->exitcode != SUCCESS) {
-	zerror(L, "Zencode parser error");
-	zerror(L, "%s", lua_tostring(L, -1));
-	return ZZ->exitcode;
-  }
-  ZZ->exitcode = luaL_dostring
-	(L,"local _res, _err <const> = pcall( function() ZEN:run() end)\n"
-	 "if not _res then exitcode(2) ZEN.OK = false error(_err,2) end\n");
-  if(ZZ->exitcode != SUCCESS) {
-	zerror(L, "Zencode runtime error");
-	zerror(L, "%s", lua_tostring(L, -1));
-	return ZZ->exitcode;
-  }
-  if(ZZ->exitcode == SUCCESS) func(L, "Zencode successfully executed");
-  return ZZ->exitcode;
+	return zen_exec_protected(ZZ, script, true);
 }
 
 int protect_exec_lua(lua_State *L) {
@@ -369,20 +446,7 @@ int protect_exec_lua(lua_State *L) {
 int zen_exec_lua(zenroom_t *ZZ, const char *script) {
 	HEDLEY_ASSUME(ZZ!=NULL);
 	HEDLEY_ASSUME(ZZ->lua!=NULL);
-	lua_State *L = (lua_State*)ZZ->lua;
-	// introspection on code being executed
-	zen_setenv(L,"CODE",(char*)script);
-	int ret = luaL_dostring(L, script);
-	if(ret == SUCCESS) {
-		func(L, "Lua script successfully executed");
-		ZZ->exitcode = SUCCESS;
-        } else {
-		zerror(L, "Lua script error:");
-		zerror(L, "%s", lua_tostring(L, -1));
-		zerror(L, "Execution aborted");
-		ZZ->exitcode = ZZ->exitcode==SUCCESS ? ERR_GENERIC : ZZ->exitcode;
-	}
-	return ZZ->exitcode;
+	return zen_exec_protected(ZZ, script, false);
 }
 
 int _check_script_arg(zenroom_t *ZZ, const char *s) {

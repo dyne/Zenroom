@@ -75,12 +75,58 @@ static void close_vm(zenroom_t *Z) {
 	arena = NULL;
 }
 
+static void check_configuration_length(void) {
+	static const char prefix[] = "memblocknum=2,verbose=0,";
+	static const char field[] = "memblocksize=64";
+	char conf[MAX_CONFIG + sizeof(field)];
+	unsigned int before = probes;
+
+	memset(conf, ' ', sizeof(conf));
+	memcpy(conf, prefix, sizeof(prefix) - 1);
+	/* The invalid field begins beyond the previously parsed prefix. */
+	memcpy(conf + MAX_CONFIG, "memblocksize=0", sizeof("memblocksize=0"));
+	assert(!zen_init(conf, NULL, NULL));
+
+	memcpy(conf, "memblocksize=64,", sizeof("memblocksize=64,") - 1);
+	memcpy(conf + sizeof("memblocksize=64,") - 1, prefix, sizeof(prefix) - 1);
+	memcpy(conf + MAX_CONFIG, field, sizeof(field));
+	assert(!zen_init(conf, NULL, NULL));
+	assert(probes == before);
+
+	for(size_t len = MAX_CONFIG - 1; len <= MAX_CONFIG; len++) {
+		memset(conf, ' ', sizeof(conf));
+		memcpy(conf, prefix, sizeof(prefix) - 1);
+		memcpy(conf + len - (sizeof(field) - 1), field, sizeof(field));
+		zenroom_t *Z = zen_init(conf, NULL, NULL);
+		assert(Z && Z->keyring_pool->total_blocks == 2);
+		assert(Z->keyring_pool->block_size == 64);
+		close_vm(Z);
+	}
+	conf[MAX_CONFIG] = ' ';
+	conf[MAX_CONFIG + 1] = '\0';
+	assert(!zen_init(conf, NULL, NULL));
+	assert(probes == before + 2);
+	puts("keyring pool: configuration length boundaries passed");
+}
+
 int main(void) {
-	const char *conf = "memblocknum=2,memblocksize=64,verbose=0,"
+	const char *conf = "MEMBLOCKNUM = 02, memblocksize = 64 ,verbose=0,"
 		"rngseed=hex:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 		"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f";
-	assert(!zen_init("memblocknum=0,verbose=0", NULL, NULL));
+	const char *malformed[] = {
+		"memblocksize=", "memblocknum=,verbose=0", "memblocksize=64 128",
+		"memblocknum==2", "memblocksize 64", "memblocknum",
+		"MEMBLOCKNUM=1,memblocknum=2", "memblocksize=64,memblocksize=128",
+		"verbose=0 memblocknum=2", "memblocksize=64verbose=0", "memblocknum=0",
+		"memblocknum=2147483648", "memblocksize=4294971392",
+		"memblocknum=99999999999999999999999999999999",
+	};
+	for(size_t i = 0; i < sizeof(malformed) / sizeof(*malformed); i++) {
+		assert(!zen_init(malformed[i], NULL, NULL));
+	}
 	assert(!probes && !closed);
+	puts("keyring pool: malformed decimal assignments rejected");
+	assert(!zen_init("memblocksize=63,verbose=0", NULL, NULL));
 	fail_probe = 1;
 	assert(!zen_init(conf, NULL, NULL));
 	assert(probes == 1 && !fail_probe && !closed);
@@ -121,6 +167,12 @@ int main(void) {
 	assert(zen_rng_fill(second, b, sizeof(b)) == 0);
 	close_vm(second);
 	assert(closed == 2);
+
+	zenroom_t *defaults = zen_init("verbose=0", NULL, NULL);
+	assert(defaults && defaults->keyring_pool->total_blocks == 23);
+	assert(defaults->keyring_pool->block_size == 4096);
+	close_vm(defaults);
+	check_configuration_length();
 	puts("keyring pool: VM isolation, replay, finalizer overwrite and teardown overwrite passed");
 	return 0;
 }

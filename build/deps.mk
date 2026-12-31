@@ -27,7 +27,10 @@ src/zen_big_factory.c:
 
 apply-patches: src/zen_ecdh_factory.c src/zen_ecp_factory.c src/zen_big_factory.c
 
-lua54:
+.PHONY: lua54
+lua54: ${luasrc}/liblua.a
+
+${luasrc}/liblua.a: $(wildcard ${luasrc}/*.c ${luasrc}/*.h) ${luasrc}/Makefile
 	CC="${lua_cc}" CFLAGS="${cflags} ${lua_cflags}" \
 	LDFLAGS="${ldflags}" AR="${ar}" RANLIB=${ranlib} \
 	$(MAKE) -C ${pwd}/lib/lua54/src liblua.a
@@ -145,6 +148,8 @@ mayo:
 
 src/zen_aes.o src/zen_hash.o src/zen_io.o src/zen_memory.o src/zen_octet.o src/zen_random.o src/zenroom.o: src/zen_memory.h
 src/zen_big.o src/zen_ecp.o src/zen_ecp2.o src/zen_octet.o src/zen_secp.o: src/zen_octet.h
-src/zen_keyring_pool.o src/zenroom.o: src/zen_keyring_pool.h
+src/zen_keyring_pool.o src/zen_keyring_guard.o src/zenroom.o: src/zen_keyring_pool.h
 src/zen_keyring_pool.o: src/sfpool.h
-src/api_sign.o src/zen_hash.o src/zen_keyring_pool.o src/zenroom.o: src/zenroom.h
+src/zen_keyring_guard.o: src/zen_keyring_guard.h src/zen_error.h lib/lua54/src/lua.h
+src/zenroom.o: src/zen_keyring_guard.h
+src/api_sign.o src/zen_hash.o src/zen_keyring_pool.o src/zen_keyring_guard.o src/zenroom.o: src/zenroom.h

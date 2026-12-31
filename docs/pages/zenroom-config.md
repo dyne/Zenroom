@@ -9,6 +9,9 @@ by a comma, as in the example below:
 zenroom -z keyring.zen -c "debug=3, rngseed=hex:74eeeab870a394175fae808dd5dd3b047f3ee2d6a8d01e14bff94271565625e98a63babe8dd6cbea6fedf3e19de4bc80314b861599522e44409fdd20f7cd6cfc"
 ```
 
+The configuration limit is 512 bytes by default, excluding the terminating NUL.
+Zenroom rejects a longer configuration before parsing any field.
+
 Below a list of the config parameters with a description and usage examples.
 
 ## Debug verbosity
@@ -158,13 +161,21 @@ during the run phase.
 
 ## Keyring memory pool configuration
 
-Syntax and values: **memblocknum=dec (default 64)**,**memblocksize=dec (default 256)**
+Syntax and values: **memblocknum=dec (default 23)**, **memblocksize=dec (default 4096)**
 
 These options set the number and size of blocks in each VM's reserved keyring
-arena. Ordinary Lua objects and octets use the system allocator. The existing
-keyring API keeps its current storage until the guarded transition. Builds for
-Cortex-M have no OS entropy provider for the pool and start without a reserved
-arena.
+arena. Specify each option at most once as a positive decimal integer in a
+comma-separated configuration. Block sizes must be powers of two. The default
+allows one block for each of the 21 key types, one for the slot map and one for
+temporary workspace. The issuer components share a block.
+
+The native layout is exercised by `make check-keyring-pool` on Linux and
+`make -f build/wasm.mk check-keyring-pool` under Node using the WebAssembly
+toolchain. The tests use synthetic data.
+
+Ordinary Lua objects and octets use the system allocator. The existing keyring
+API keeps its current storage until the guarded transition. Builds for Cortex-M
+have no OS entropy provider for the pool and start without a reserved arena.
 
 The vendored [Sailfish Pool](https://github.com/dyne/sailfish-pool) header comes
 from local commit `db53b8aba4e606a6c7a5fef532b3adacb38038fe` and uses the

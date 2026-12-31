@@ -42,14 +42,34 @@ cflags += ${cc_emsdk_settings} ${cc_emsdk_optimizations}
 
 all: ${BUILD_DEPS} zenroom.js zenroom.web.js
 
-zenroom.js: ${ZEN_SOURCES}
+zenroom.js: ${ZEN_SOURCES} ${luasrc}/liblua.a
 	$(info === Linking Zenroom WASM for Javascript)
 	${ld} ${cflags} ${ZEN_SOURCES} \
 		-o $@ ${ldflags} ${ldadd}
 
-zenroom.web.js: ${ZEN_SOURCES}
+zenroom.web.js: ${ZEN_SOURCES} ${luasrc}/liblua.a
 	$(info === Linking Zenroom WASM for the web)
 	${ld} ${cflags} ${ZEN_SOURCES} \
 		-o $@ ${ldflags} -sEXPORT_ES6 ${ldadd}
+
+NODE ?= node
+keyring_layout_js ?= ${pwd}/build/Zenroom-keyring-layout.js
+keyring_guard_js ?= ${pwd}/build/Zenroom-keyring-guard.js
+
+.PHONY: check-keyring-pool
+check-keyring-pool: ${BUILD_DEPS} zenroom.js ${keyring_layout_js} ${keyring_guard_js}
+	"${NODE}" test/keyring_pool.cjs ./zenroom.js
+	"${NODE}" "${keyring_layout_js}"
+	"${NODE}" test/keyring_lifetime.cjs "${keyring_layout_js}"
+	"${NODE}" -e 'require(process.argv[1])({print: console.log, printErr: console.error}).catch(err => { console.error(err); process.exitCode = 1; })' "${keyring_guard_js}"
+
+${keyring_layout_js}: test/api/keyring_layout.c src/zen_keyring_pool.c src/zen_keyring_pool.h src/zenroom.h src/sfpool.h
+	${cc} -Isrc -O2 -sENVIRONMENT=node -sSINGLE_FILE=1 \
+		-sWASM_ASYNC_COMPILATION=0 -sEXIT_RUNTIME=1 $< -o "$@"
+
+${keyring_guard_js}: test/api/keyring_guard.c src/zen_keyring_pool.c src/zen_keyring_pool.h src/zenroom.h src/sfpool.h ${ZEN_SOURCES} ${luasrc}/liblua.a
+	${cc} ${cflags} -c $< -o build/Zenroom-keyring-guard.o
+	${ld} ${cflags} $(filter-out src/zen_keyring_pool.o,${ZEN_SOURCES}) build/Zenroom-keyring-guard.o -o "$@" ${ldflags} ${ldadd} \
+		-sENVIRONMENT=node -sEXIT_RUNTIME=1 -sEXPORTED_FUNCTIONS='["_main","_malloc","_free"]'
 
 include build/deps.mk
