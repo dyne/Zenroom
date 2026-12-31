@@ -840,7 +840,7 @@ function ZEN:run()
 	  end
    elseif CONF.exec.scope == 'given' then
 	  print(JSON.encode({CODEC = CODEC}))
-	  ZEN:debug() -- J64 HEAP and TRACE
+	  ZEN:debug(true) -- J64 HEAP and TRACE without input values
    end
    end
 
@@ -851,7 +851,7 @@ function ZEN:run()
 function zenguard(val, key) -- AKA watchdog
    local tv <const> = type(val)
    if not (tv == 'boolean' or iszen(tv)) then
-	   ZEN:debug()
+	   ZEN:debug(true)
 	   error("Zenguard detected an invalid value in HEAP: "
 			 ..key.." ("..type(val)..")", 3)
       return nil
@@ -1012,7 +1012,7 @@ end
 function mayhave(obj)
 	-- TODO: accept arrays for depth checks as the `have` function
 	local name = uscore(trim(obj))
-	res = ACK[name]
+	local res = ACK[name]
 	if not res then
 		warn(name .. " not found in DATA or KEYS")
 		return nil

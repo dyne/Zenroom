@@ -2,6 +2,14 @@ print()
 print '= ELLIPTIC CURVE DIFFIE-HELLMAN ALGORITHM TESTS'
 print()
 
+for _, name in ipairs({
+    'aead_encrypt', 'aead_decrypt', 'aesgcm_encrypt',
+    'aesgcm_decrypt', 'aes_encrypt', 'aes_decrypt'
+}) do
+    assert(ECDH[name] == nil, 'Retired ECDH member is still available: ' .. name)
+end
+print 'ECDH AES aliases are absent'
+
 secret = O.from_str([[
 Minim quis typewriter ut. Deep v ut man braid neutra culpa in officia consectetur tousled art party stumptown yuccie. Elit lo-fi pour-over woke venmo keffiyeh in normcore enim sunt labore williamsburg flexitarian. Tumblr distillery fanny pack, banjo tacos vaporware keffiyeh.
 ]])
@@ -10,35 +18,15 @@ alice = ECDH.keygen()
 bob = ECDH.keygen()
 
 -- AES-GCM encryption
-iv = O.random(16)
--- iv = octet.hex('00000000000000000000000000000000')
-ciphermsg = { header = O.from_string('This is the header!') }
-session = ECDH.session(alice.private, bob.public)
-I.print({ session = session,
-		  iv = iv,
-		  secret = secret,
-		  header = ciphermsg.header })
-ciphermsg.text, ciphermsg.checksum =
-   AES.gcm_encrypt(session, secret, iv, ciphermsg.header)
-
--- I.print(ciphermsg)
--- print ('AES-GCM encrypt : '  .. ciphermsg.text:url64())
--- print ('AES-GCM checksum : ' .. ciphermsg.checksum:url64())
-
-session = ECDH.session(bob.private, alice.public)
-decode = { header = ciphermsg.header }
-decode.text, decode.checksum =
-   AES.gcm_decrypt(session, ciphermsg.text, iv, decode.header)
-
--- print ('AES-GCM checksum : ' .. ck2:base64())
-
-assert(decode.checksum == ciphermsg.checksum,
-	   "Checksum differs when de/coding")
-assert(secret == decode.text, "Secret differs from de/coded text")
-assert(ciphermsg.header == decode.header, "Header differs from de/coded text" )
-print 'decipher message:'
-print(decode.header:string())
-print(decode.text:string())
+local gcm = AES.new('AES-GCM')
+local iv = O.random(16)
+local header = O.from_string('This is the header!')
+local alice_key = ECDH.session(alice.private, bob.public)
+local bob_key = ECDH.session(bob.private, alice.public)
+assert(alice_key == bob_key, "ECDH session keys differ")
+local ciphertext, tag = gcm:encrypt(alice_key, secret, iv, header)
+local plaintext = gcm:decrypt(bob_key, ciphertext, iv, tag, header)
+assert(secret == plaintext, "Secret differs from authenticated plaintext")
 
 print ''
 print('  DSA SIGN/VERIFY')

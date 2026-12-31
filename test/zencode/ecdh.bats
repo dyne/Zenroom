@@ -42,9 +42,39 @@ When I write string 'my secret word' in 'password'
 and I decrypt the text of 'secret message' with 'password'
 Then print the 'text' as 'string'
 and print the 'header' from 'secret message' as 'string'
+and print the 'checksum'
 EOF
      save_output clear_message.json
-     assert_output '{"header":"for_your_eyes_only","text":"a_very_short_but_very_confidential_message"}'
+     assert_output "$(jq -c '{checksum: .secret_message.checksum,
+         header: "for_your_eyes_only", text: "a_very_short_but_very_confidential_message"}' cipher_message.json)"
+}
+
+@test "Password decryption rejects changed secret-message fields and a missing checksum" {
+    cat > "$TMP/decrypt.zen" <<'EOF'
+Scenario ecdh
+Given I have a 'string' named 'password'
+and I have a 'secret message'
+When I decrypt the text of 'secret message' with 'password'
+Then print the 'text' as 'string'
+and print the 'checksum'
+EOF
+    printf '%s\n' '{"password":"my_secret_word"}' > "$TMP/password.json"
+    local field
+    for field in checksum header iv text; do
+        jq --arg field "$field" '.secret_message[$field] |=
+            ((if startswith("A") then "B" else "A" end) + .[1:])' cipher_message.json > "$TMP/tampered.json"
+        run --separate-stderr "$ZENROOM_EXECUTABLE" -z -k "$TMP/password.json" -a "$TMP/tampered.json" "$TMP/decrypt.zen"
+        assert_failure
+        assert_output ""
+        [[ "$stderr" == *"AES-GCM authentication failed"* ]]
+        [[ "$stderr" != *"my_secret_word"* ]]
+    done
+    jq 'del(.secret_message.checksum)' cipher_message.json > "$TMP/missing.json"
+    run --separate-stderr "$ZENROOM_EXECUTABLE" -z -k "$TMP/password.json" -a "$TMP/missing.json" "$TMP/decrypt.zen"
+    assert_failure
+    assert_output ""
+    [[ "$stderr" == *"Key not found in object conversion: checksum"* ]]
+    [[ "$stderr" != *"my_secret_word"* ]]
 }
 
 @test "Generate asymmetric keys for Alice and Bob" {
@@ -130,9 +160,40 @@ Scenario 'ecdh':
 	When I decrypt the text of 'secret message' from 'Alice'
 	Then print the 'text' as 'string'
 	and print the 'header' from 'secret message' as 'string'
+	and print the 'checksum'
 EOF
     save_output dec_bob_from_alice.json
-    assert_output '{"header":"This_is_the_header","text":"This_is_my_secret_message."}'
+    assert_output "$(jq -c '{checksum: .secret_message.checksum,
+        header: "This_is_the_header", text: "This_is_my_secret_message."}' enc_alice_to_bob.json)"
+}
+
+@test "Session decryption rejects a wrong recipient key and a changed checksum" {
+    cat > "$TMP/decrypt.zen" <<'EOF'
+Scenario ecdh
+Given I am known as 'Bob'
+and I have my 'keyring'
+and I have a 'ecdh' public key from 'Alice'
+and I have a 'secret message'
+and I have a 'string' named 'message'
+When I decrypt the text of 'secret message' from 'Alice'
+Then print the 'text' as 'string'
+and print the 'checksum'
+EOF
+    # Use the distinct Bob key from the cookbook ECDH scenario.
+    jq '.Bob.keyring.ecdh = "psBF05iHz/X8WBpwitJoSsZ7BiKawrdaVfQN3AtTa6I="' bob_keys.json > "$TMP/wrong_recipient.json"
+    run --separate-stderr "$ZENROOM_EXECUTABLE" -z -k "$TMP/wrong_recipient.json" -a enc_alice_to_bob.json "$TMP/decrypt.zen"
+    assert_failure
+    assert_output ""
+    [[ "$stderr" == *"AES-GCM authentication failed"* ]]
+    [[ "$stderr" != *"This_is_my_secret_message."* ]]
+
+    jq '.secret_message.checksum |= ((if startswith("A") then "B" else "A" end) + .[1:])' \
+        enc_alice_to_bob.json > "$TMP/wrong_checksum.json"
+    run --separate-stderr "$ZENROOM_EXECUTABLE" -z -k bob_keys.json -a "$TMP/wrong_checksum.json" "$TMP/decrypt.zen"
+    assert_failure
+    assert_output ""
+    [[ "$stderr" == *"AES-GCM authentication failed"* ]]
+    [[ "$stderr" != *"This_is_my_secret_message."* ]]
 }
 
 @test "Alice signs a message" {

@@ -9,7 +9,6 @@ load ../bats_setup
     Z hash.lua
     Z json_error_calls.lua
     Z load_scenario_error.lua
-    Z ecdh.lua
     Z ecdsa_p256.lua
     Z x509.lua
     Z x509_regression.lua
@@ -48,4 +47,11 @@ load ../bats_setup
     Z crypto_loader.lua
     Z longfellow_guards.lua
     Z sfpool_regression.lua
+}
+
+@test "ECDH session and signatures remain available without AES aliases" {
+    run "$ZENROOM_EXECUTABLE" "$T/ecdh.lua"
+    assert_success
+    assert_line "ECDH AES aliases are absent"
+    assert_line "OK"
 }

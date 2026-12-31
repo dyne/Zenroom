@@ -18,26 +18,10 @@
  *
  */
 
-/// <h1>Elliptic Curve Diffie-Hellman encryption (ECDH)</h1>
+/// <h1>Elliptic Curve Diffie-Hellman (ECDH)</h1>
 //
-//  Asymmetric public/private key encryption technologies.
-//
-//  ECDH encryption and ECDSA signing functionalities are provided by
-//  this module. New keyring instances are instantiated by calling the
-//  new() method, keys can be imported using the
-//
-//  <code>
-//  Alice = ECDH.new()
-//  Bob = ECDH.new()
-//  </code>
-//
-//  One can create more keyrings in the same script and call them with
-//  meaningful variable names to help making code more
-//  understandable. Each keyring instance offers methods prefixed with
-//  a double-colon that operate on arguments as well keys contained by
-//  the keyring: this way scripting can focus on the identities
-//  represented by each keyring, giving them names as 'Alice' or
-//  'Bob'.
+//  This module provides ECDH key agreement and ECDSA signatures.
+//  Use the AES module for symmetric encryption with a derived key.
 //
 //  @module ECDH
 //  @author Denis "Jaromil" Roio
@@ -145,19 +129,13 @@ static int ecdh_pubcheck(lua_State *L) {
 }
 
 /*
-   Generate a Diffie-Hellman shared session key. This function uses
-   two keyrings to calculate a shared key, then process it internally
-   through @{keyring:kdf2} to make it ready for use in
-   @{keyring:aead_encrypt}. This is compliant with the IEEE-1363
-   Diffie-Hellman shared secret specification for asymmetric key
-   encryption. It can be found here:
-   https://perso.telecom-paristech.fr/guilley/recherche/cryptoprocesseurs/ieee/00891000.pdf, section 6.2
+   Derive a Diffie-Hellman session key with KDF2 and SHA-256.
 
-   @param keyring containing the public key to be used
-   @function keyring:session(keyring)
-   @treturn[1] octet KDF2 hashed session key ready for @{keyring:aead_encrypt}
-   @treturn[1] octet a @{BIG} number result of (private * public) % curve_order (before KDF2)
-   @see keyring:aead_encrypt
+   @param private_key private key octet
+   @param public_key peer public key octet
+   @function ECDH.session(private_key, public_key)
+   @treturn[1] octet derived session key for an AES object
+   @treturn[1] octet shared secret before key derivation
 */
 static int ecdh_session(lua_State *L) {
 	BEGIN();
@@ -625,91 +603,6 @@ end:
 	END(1);
 }
 
-/*
-   AES-GCM encrypt with Additional Data (AEAD) encrypts and
-   authenticate a plaintext to a ciphtertext. Function compatible with
-   IEEE P802.1 specification. Errors out if encryption fails, else
-   returns the secret ciphertext and a SHA256 of the header to
-   checksum the integrity of the accompanying plaintext, to be
-   compared with the one obtained by @{aead_decrypt}.
-
-   @param key AES key octet (must be 16, 24 or 32 bytes long)
-   @param message input text in an octet
-   @param iv initialization vector. If the key is reused several times,
-          this param should be random, so the iv/key is different every time.
-          Follow RFC5116, section 3.1 for recommendations
-   @param header clear text, authenticated for integrity (checksum)
-   @param tag the authenticated tag. As per RFC5116, this should be 16 bytes
-          long
-   @function aead_encrypt(key, message, iv, h)
-   @treturn[1] octet containing the output ciphertext
-   @treturn[1] octet containing the authentication tag (checksum)
-*/
-static int ecdh_aead_encrypt(lua_State *L) {
-	BEGIN();
-	char *failed_msg = NULL;
-	const octet *k = NULL, *in = NULL, *iv = NULL, *h = NULL;
-	k = o_arg(L, 1); SAFE_GOTO(k, "Could not allocate AES key");
-	SAFE_GOTO(k->len == 16 || k->len == 24 || k->len == 32, "Invalid argument, AES key must be 16, 24 or 32 bytes");
-	in = o_arg(L, 2); SAFE_GOTO(in, "Could not allocate message");
-	iv = o_arg(L, 3); SAFE_GOTO(iv, "Could not allocate iv");
-	SAFE_GOTO(iv->len >= 12, "Invalid argument, IV must be at least 12 bytes");
-	h = o_arg(L, 4); SAFE_GOTO(h, "Could not allocate header");
-	// output is padded to next word
-	octet *out = o_new(L, in->len+16); SAFE_GOTO(out, "Could not create ciphertext");
-	octet *t = o_new(L, 16); SAFE_GOTO(t, "Could not create authentication tag");
-	AES_GCM_ENCRYPT
-		((octet*)k, (octet*)iv, (octet*)h, (octet*)in, out, t);
-end:
-	o_free(L, h);
-	o_free(L, iv);
-	o_free(L, in);
-	o_free(L, k);
-	if(failed_msg) {
-		THROW(failed_msg);
-	}
-	END(2);
-}
-
-/*
-   AES-GCM decrypt with Additional Data (AEAD) decrypts and
-   authenticate a plaintext to a ciphtertext . Compatible with IEEE
-   P802.1 specification.
-
-   @param key AES key octet
-   @param message input text in an octet
-   @param iv initialization vector
-   @param header the additional data
-   @treturn[1] octet containing the output ciphertext
-   @treturn[1] octet containing the authentication tag (checksum)
-   @function aead_decrypt(key, ciphertext, iv, h)
-*/
-
-static int ecdh_aead_decrypt(lua_State *L) {
-	BEGIN();
-	char *failed_msg = NULL;
-	const octet *k = NULL, *in = NULL, *iv = NULL, *h = NULL;
-	k = o_arg(L, 1); SAFE_GOTO(k, "Could not allocate aes key");
-	SAFE_GOTO(k->len == 16 || k->len == 24 || k->len == 32, "Invalid argument, AES key must be 16, 24 or 32 bytes");
-	in = o_arg(L, 2); SAFE_GOTO(in, "Could not allocate messsage");
-	iv = o_arg(L, 3); SAFE_GOTO(iv, "Could not allocate iv");
-	SAFE_GOTO(iv->len >= 12, "Invalid argument, IV must be at least 12 bytes");
-	h = o_arg(L, 4); SAFE_GOTO(h, "Could not allocate header");
-	// output is padded to next word
-	octet *out = o_new(L, in->len+16); SAFE_GOTO(out, "Could not create ciphertext");
-	octet *t2 = o_new(L, 16); SAFE_GOTO(t2, "Could not create authentication tag");
-	AES_GCM_DECRYPT((octet*)k, (octet*)iv, (octet*)h, (octet*)in, out, t2);
-end:
-	o_free(L, h);
-	o_free(L, iv);
-	o_free(L, in);
-	o_free(L, k);
-	if(failed_msg) {
-		THROW(failed_msg);
-	}
-	END(2);
-}
-
 /**
    Order of the curve underlying the ECDH implementation
 
@@ -814,12 +707,6 @@ int luaopen_ecdh(lua_State *L) {
 		{"order",ecdh_order},
 		{"prime",ecdh_prime},
 		{"cofactor",ecdh_cofactor},
-		{"aead_encrypt",   ecdh_aead_encrypt},
-		{"aead_decrypt",   ecdh_aead_decrypt},
-		{"aesgcm_encrypt", ecdh_aead_encrypt},
-		{"aesgcm_decrypt", ecdh_aead_decrypt},
-		{"aes_encrypt",    ecdh_aead_encrypt},
-		{"aes_decrypt",    ecdh_aead_decrypt},
 		{"session", ecdh_session},
 		{"checkpub", ecdh_pubcheck},
 		{"pubcheck", ecdh_pubcheck},

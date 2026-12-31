@@ -72,7 +72,17 @@ Given("trace", function() ZEN:debug_traceback() end)
 When("trace", function() ZEN:debug_traceback() end)
 Then("trace", function() ZEN:debug_traceback() end)
 
-local function debug_heap_schema()
+local function redact_heap_value(value, path)
+    local marker = path[#path]
+    if marker == I.METATABLE then return nil end
+    local kind = type(value)
+    if kind == 'table' or marker == I.KEY or path[1] == 'a_CODEC_ack' then
+        return value
+    end
+    return '<' .. kind .. '>'
+end
+
+local function debug_heap_schema(redact)
     -- TODO: here we assume that keyring is only made of BIG or OCTET
     local function zero_all_contents(v)
         local t <const> = type(v)
@@ -90,10 +100,10 @@ local function debug_heap_schema()
     end
     local ik <const> = IN.keyring
     local k <const> = ACK.keyring
-    if ACK.keyring then
+    if k and not redact then
         ACK.keyring = deepmap(zero_all_contents,ACK.keyring)
     end
-    if IN.keyring then
+    if ik and not redact then
         IN.keyring = deepmap(zero_all_contents, IN.keyring)
     end
     local _heap <const> = I.inspect({
@@ -101,10 +111,10 @@ local function debug_heap_schema()
         b_GIVEN_in = IN,
         c_WHEN_ack = ACK,
         d_THEN_out = OUT
-    },{ schema = true })
+    },{ schema = true, process = redact and redact_heap_value or nil })
     ACK.keyring = k
     IN.keyring = ik
-    -- print only keys without values
+    -- Keep the compact log format for both automatic and explicit diagnostics.
     if CONF.debug.format == 'compact' and LOGFMT == 'JSON' then
         printerr('"J64 HEAP: '..OCTET.from_string(_heap):base64()..'",')
     else
@@ -165,8 +175,8 @@ zencode_assert = function(condition, errmsg)
     error(errmsg, 3)
 end
 
-function ZEN:debug()
-	debug_heap_schema()
+function ZEN:debug(redact)
+	debug_heap_schema(redact)
 	ZEN:debug_traceback()
 end
 

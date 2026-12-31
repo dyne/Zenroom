@@ -23,7 +23,7 @@
 
 -- -- remap fatal and error
 function fatal(x)
-	ZEN.debug()
+	ZEN:debug(true)
 	local msg <const> = x.msg or 'fatal error'
 	error('Zencode line '..x.linenum..': '..msg, 2)
 end
