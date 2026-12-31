@@ -105,4 +105,23 @@ check-milagro:
 	cmake --build "${milagro_test_build}" --target test_aes_ctr_process
 	cd "${milagro_test_build}" && ctest -R '^test_aes_ctr_process$$' --output-on-failure --no-tests=error
 
+memory_ownership_exe ?= ${pwd}/build/Zenroom-memory-ownership
+.PHONY: check-allocation-ownership
+check-allocation-ownership: deps ${ZEN_SOURCES} ${milagro_core}
+	${zenroom_cc} ${cflags} -c test/api/memory_ownership.c -o test/api/memory_ownership.o
+	${cxx} ${cflags} ${ZEN_SOURCES} test/api/memory_ownership.o \
+		-o "${memory_ownership_exe}" ${ldflags} ${TARGET_LDADD} \
+		-Wl,--wrap=malloc,--wrap=realloc,--wrap=free \
+		-Wl,--wrap=lua_newstate,--wrap=sys_memory_manager
+	"${memory_ownership_exe}" test/lua/sfpool_regression.lua
+
+keyring_pool_exe ?= ${pwd}/build/Zenroom-keyring-pool
+.PHONY: check-keyring-pool
+check-keyring-pool: deps ${ZEN_SOURCES} ${milagro_core}
+	${zenroom_cc} ${cflags} -c test/api/keyring_pool.c -o test/api/keyring_pool.o
+	${cxx} ${cflags} ${ZEN_SOURCES} test/api/keyring_pool.o \
+		-o "${keyring_pool_exe}" ${ldflags} ${TARGET_LDADD} \
+		-Wl,--wrap=getrandom,--wrap=munmap
+	"${keyring_pool_exe}"
+
 include build/deps.mk

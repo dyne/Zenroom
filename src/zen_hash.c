@@ -39,6 +39,7 @@
 // @license AGPLv3
 // @copyright Dyne.org foundation 2017-2019
 
+#include <limits.h>
 #include <strings.h>
 
 #include <ecdh_support.h>
@@ -47,6 +48,7 @@
 #include <lua_functions.h>
 
 #include <zen_octet.h>
+#include <zen_memory.h>
 #include <zen_big.h>
 #include <zen_hash.h>
 
@@ -184,46 +186,27 @@ static int lua_new_hash(lua_State *L) {
  */
 static int mnemonic_to_seed(lua_State *L) {
 	BEGIN();
-	char *failed_msg = NULL;
 	const char *mnemonic = lua_tostring(L, 1);
 	luaL_argcheck(L, mnemonic != NULL, 1, "string expected");
 
 	const char *passphrase = lua_tostring(L, 2);
 	luaL_argcheck(L, passphrase != NULL, 2, "string expected");
 
-	int mnemoniclen = strlen(mnemonic);
-	int passphraselen = strnlen(passphrase, 256);
+	size_t mnemoniclen = strlen(mnemonic);
+	luaL_argcheck(L, mnemoniclen <= INT_MAX, 1, "mnemonic too long");
+	size_t passphraselen = strnlen(passphrase, 256);
+	octet *okey = o_new(L, 512 / 8); SAFE(okey, CREATE_OCT_ERR);
 
-	uint8_t salt[8 + 256] = {0};
+	// PBKDF2 reads the mnemonic and appends a four-byte counter to the salt.
+	char salt[8 + 256 + 4];
 	memcpy(salt, "mnemonic", 8);
 	memcpy(salt + 8, passphrase, passphraselen);
-
-	// PBDKF2 inputs have to be octets
-	octet omnemonic, osalt;
-	omnemonic.val = (char*)zmalloc(mnemoniclen); SAFE_GOTO(omnemonic.val, MALLOC_ERROR);
-	memcpy(omnemonic.val, mnemonic, mnemoniclen);
-	omnemonic.max = mnemoniclen;
-	omnemonic.len = mnemoniclen;
-
-	// There must be the space to concat a 4 byte integer
-	// (look at the source code of PBKDF2)
-	osalt.val = (char*)zmalloc(passphraselen+8+4); SAFE_GOTO(osalt.val, MALLOC_ERROR);
-	memcpy(osalt.val, salt, passphraselen+8+4);
-	osalt.len = passphraselen+8;
-	osalt.max = passphraselen+8+4;
-
-	/*octet omnemonic = { mnemoniclen, mnemoniclen, (char*)mnemonic };
-	  octet osalt = {passphraselen+8, passphraselen+8+4, (char*)salt};*/
-
-	octet *okey = o_new(L, 512 / 8); SAFE_GOTO(okey, CREATE_OCT_ERR);
+	octet omnemonic = { .len = (int)mnemoniclen, .max = (int)mnemoniclen,
+			   .val = (char *)mnemonic };
+	octet osalt = { .len = (int)passphraselen + 8, .max = sizeof(salt), .val = salt };
 	PBKDF2(SHA512, &omnemonic, &osalt, BIP39_PBKDF2_ROUNDS, 512 / 8, okey);
+	zen_memory_zero(salt, sizeof(salt));
 	okey->len = 512 / 8;
-end:
-	zfree(omnemonic.val);
-	zfree(osalt.val);
-	if(failed_msg) {
-		THROW(failed_msg);
-	}
 	END(1);
 }
 

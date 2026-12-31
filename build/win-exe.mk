@@ -12,7 +12,7 @@ cflags += -fPIC -mthreads ${defines}
 cflags += -D'ARCH="WIN"' -DARCH_WIN -DLUA_USE_WINDOWS
 ldflags += -L/usr/x86_64-w64-mingw32/lib
 ldadd += -l:libm.a -l:libpthread.a -lssp
-ldadd += -lstdc++
+ldadd += -lstdc++ -lbcrypt
 zk-circuit-lang_cxxflags += -Wa,-mbig-obj
 
 # activate CCACHE etc.

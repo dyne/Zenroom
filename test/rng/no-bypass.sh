@@ -3,9 +3,12 @@ set -Eeuo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 entropy_pattern='(randombytes|RAND_bytes|getrandom|arc4random(_buf)?)[[:space:]]*\('
+direct_getrandom='(^|[^[:alnum:]_])getrandom[[:space:]]*\('
 backend_pattern='(RAND_byte|RAND_clean|OCT_rand|CREATE_CSPRNG|KILL_CSPRNG)[[:space:]]*\(|AMCL_\(RAND_seed\)[[:space:]]*\('
 generator_pattern='(->|\.)[[:space:]]*random_generator'
 global_context_pattern='zen_get_global_context[[:space:]]*\('
+sailfish_include='^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"]sfpool\.h[">]'
+sailfish_owner="$root/src/zen_keyring_pool"
 
 # Runtime bridges must not retain relocations to a direct OS-RNG entry point or
 # to a legacy vendor convenience API.  The vendor archives deliberately retain
@@ -39,16 +42,45 @@ search_sources() {
     fi
 }
 
+audit_sailfish_includes() {
+    local path=$1 hits hit
+    hits=$(search_sources "$path" "$sailfish_include" || true)
+    while IFS= read -r hit; do
+        [[ -z $hit ]] && continue
+        case "$hit" in
+            "$sailfish_owner.c:"*) ;;
+            *) printf 'Sailfish included outside the keyring allocator: %s\n' "$hit" >&2; return 1 ;;
+        esac
+    done <<< "$hits"
+}
+
+verify_sailfish_pin() (
+    cd "$root"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -c src/sfpool.sha256
+    else
+        shasum -a 256 -c src/sfpool.sha256
+    fi
+)
+
 audit_entropy_bypass() {
     local path=$1
+    local source_root=${2:-"$root/src"}
     local hits
     hits=$(search_sources "$path" "$entropy_pattern" || true)
     while IFS= read -r hit; do
         [[ -z $hit ]] && continue
+        if [[ $hit =~ $direct_getrandom ]]; then
+            # Sailfish owns release entropy independently of the VM's PRNG.
+            case "$hit" in
+                "$root/src/sfpool.h:"*":    ssize_t count = getrandom(dst, request, GRND_NONBLOCK);") continue ;;
+                *) printf 'forbidden direct getrandom: %s\n' "$hit" >&2; return 1 ;;
+            esac
+        fi
         case "$hit" in
-            "$root/src/randombytes.c":*) ;;
-            "$root/src/randombytes.h":*) ;;
-            "$root/src/zen_random.c":*) ;;
+            "$source_root/randombytes.c":*) ;;
+            "$source_root/randombytes.h":*) ;;
+            "$source_root/zen_random.c":*) ;;
             *) printf 'forbidden RNG bypass: %s\n' "$hit" >&2; return 1 ;;
         esac
     done <<< "$hits"
@@ -136,10 +168,18 @@ audit_generator_access() {
 }
 
 audit_backend_relocations() {
+    local dir=${1:-"$root/src"}
     local object hits
-    for object in "$root"/src/*.o; do
+    for object in "$dir"/*.o; do
         [[ -f $object ]] || continue
-        [[ $object == "$root/src/zen_random.o" ]] && continue
+        if [[ $object != "$dir/zen_keyring_pool.o" ]]; then
+            hits=$(nm -u "$object" | match_lines '[[:space:]]getrandom(@|$)' || true)
+            if [[ -n $hits ]]; then
+                printf 'Sailfish entropy relocation outside the keyring allocator: %s\n' "$object" >&2
+                return 1
+            fi
+        fi
+        [[ $object == "$dir/zen_random.o" ]] && continue
         hits=$(nm -u "$object" | match_lines \
             '(RAND_byte|AMCL_RAND_seed|RAND_clean|OCT_rand)([-+[:space:]]|$)' || true)
         if [[ -n $hits ]]; then
@@ -260,9 +300,34 @@ if [[ ${1:-} == --self-test ]]; then
         printf '%s\n' 'RNG relocation self-test unexpectedly passed' >&2
         exit 1
     fi
+    printf '#include <sfpool.h>\n' > "$scratch/forbidden-sailfish.c"
+    if audit_sailfish_includes "$scratch"; then
+        printf '%s\n' 'Sailfish include self-test unexpectedly passed' >&2
+        exit 1
+    fi
+    if [[ $(uname -s) == Linux ]]; then
+        mkdir "$scratch/pool-owner"
+        verify_sailfish_pin
+        ${CC:-cc} -I"$root/src" -c "$sailfish_owner.c" -o "$scratch/pool-owner/zen_keyring_pool.o"
+        nm -u "$scratch/pool-owner/zen_keyring_pool.o" | match_lines '[[:space:]]getrandom$'
+        audit_backend_relocations "$scratch/pool-owner"
+        printf '#include <sys/random.h>\nvoid example(void) { unsigned char byte; (void)getrandom(&byte, 1, GRND_NONBLOCK); }\n' \
+            > "$scratch/pool-owner/zen_random.c"
+        if audit_entropy_bypass "$scratch/pool-owner" "$scratch/pool-owner"; then
+            printf '%s\n' 'direct getrandom source self-test unexpectedly passed' >&2
+            exit 1
+        fi
+        ${CC:-cc} -c "$scratch/pool-owner/zen_random.c" -o "$scratch/pool-owner/zen_random.o"
+        if audit_backend_relocations "$scratch/pool-owner"; then
+            printf '%s\n' 'direct getrandom relocation self-test unexpectedly passed' >&2
+            exit 1
+        fi
+    fi
     exit 0
 fi
 
+verify_sailfish_pin
+audit_sailfish_includes "$root/src"
 audit_entropy_bypass "$root/src"
 audit_backend_bypass "$root/src"
 audit_global_context_access "$root/src"
@@ -270,9 +335,15 @@ audit_generator_access "$root/src"
 audit_backend_relocations
 audit_runtime_relocations
 audit_archive_residues
-if [[ -f $root/libzenroom.so ]] &&
-    nm -D --undefined-only "$root/libzenroom.so" |
-        match_lines 'RAND_bytes|getrandom|arc4random' >/dev/null; then
-    printf '%s\n' 'forbidden unresolved OS RNG symbol in libzenroom.so' >&2
-    exit 1
+if [[ -f $root/libzenroom.so ]]; then
+    undefined=$(nm -D --undefined-only "$root/libzenroom.so")
+    if match_lines 'RAND_bytes|arc4random' <<< "$undefined" >/dev/null; then
+        printf '%s\n' 'forbidden unresolved OS RNG symbol in libzenroom.so' >&2
+        exit 1
+    fi
+    if match_lines '[[:space:]]getrandom(@|$)' <<< "$undefined" >/dev/null &&
+        ! { [[ -f $sailfish_owner.o ]] && nm -u "$sailfish_owner.o" | match_lines '[[:space:]]getrandom$' >/dev/null; }; then
+        printf '%s\n' 'unresolved getrandom has no Sailfish owner in libzenroom.so' >&2
+        exit 1
+    fi
 fi

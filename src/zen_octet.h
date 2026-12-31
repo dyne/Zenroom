@@ -33,7 +33,6 @@
 
 #include <amcl.h>
 #include <hedley.h>
-#include <sfpool.h>
 
 /* Creates and pushes a fresh userdata-backed OCTET, or returns NULL on failure. */
 HEDLEY_NON_NULL(1)
@@ -59,28 +58,16 @@ octet *o_alloc(lua_State *L, int size);
 HEDLEY_NON_NULL(1)
 void o_free(lua_State *L, HEDLEY_NO_ESCAPE const octet *o);
 
-void push_octet_to_hex_string(lua_State *L, octet *o);
+int push_octet_to_hex_string(lua_State *L, octet *o);
 void push_buffer_to_octet(lua_State *L, char *p, size_t len);
 void push_string_to_octet(lua_State *L, char *p);
 
-/* Explicit pool-backed wrappers for modules that used to inherit allocator
- * policy from this header. */
-extern void *ZMM;
-
 static inline void *zmalloc(size_t size) {
-	return ZMM ? sfpool_malloc(ZMM, size) : malloc(size);
+	return malloc(size);
 }
 
 static inline void zfree(void *ptr) {
-	if(ZMM) {
-		sfpool_free(ZMM, ptr);
-		return;
-	}
 	free(ptr);
-}
-
-static inline void *zrealloc(void *ptr, size_t size) {
-	return ZMM ? sfpool_realloc(ZMM, ptr, size) : realloc(ptr, size);
 }
 
 #endif

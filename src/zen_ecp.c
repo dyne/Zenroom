@@ -846,7 +846,7 @@ static int ecp_output(lua_State *L) {
 	}
 	octet *o = o_new(L, e->totlen + 0x0f); SAFE_GOTO(o, CREATE_OCT_ERR);
 	_ecp_to_octet(o, e);
-	push_octet_to_hex_string(L, o);
+	SAFE_GOTO(push_octet_to_hex_string(L, o) == LUA_OK, MALLOC_ERROR);
 end:
 	ecp_clone_free(L, e);
 	if(failed_msg) {

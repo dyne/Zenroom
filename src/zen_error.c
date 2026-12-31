@@ -67,7 +67,7 @@ void zen_out_string(const char *msg) {
 
 // from zen_io.c
 extern int zen_log(lua_State *L, log_priority prio, octet *oct);
-extern int printerr(lua_State *L, octet *in);
+extern int printerr(lua_State *L, const octet *in);
 
 #define MAX_ERRMSG 256 // maximum length of an error message line
 
@@ -208,23 +208,15 @@ int FAIL(void) { return 1; }
 #endif
 
 void json_start(void *L) {
-  const char *logstart = "[ \"ZENROOM JSON LOG START\",";
-  octet o;
-  o.len = o.max = strlen(logstart);
-  o.val = zmalloc(o.len+0x0f);
-  memcpy(o.val, logstart, o.len);
+  static const char logstart[] = "[ \"ZENROOM JSON LOG START\",";
+  octet o = { .len = sizeof(logstart) - 1, .val = (char *)logstart };
   printerr(L, &o);
-  zfree(o.val);
 }
 
 void json_end(void *L) {
-  const char *logend = "\"ZENROOM JSON LOG END\" ]";
-  octet o;
-  o.len = o.max = strlen(logend);
-  o.val = zmalloc(o.len+0x0f);
-  memcpy(o.val, logend, o.len);
+  static const char logend[] = "\"ZENROOM JSON LOG END\" ]";
+  octet o = { .len = sizeof(logend) - 1, .val = (char *)logend };
   printerr(L, &o);
-  zfree(o.val);
 }
 
 int notice(void *L, const char *format, ...) {

@@ -53,12 +53,8 @@
 #endif
 
 #include <zen_octet.h>
+#include <zen_memory.h>
 #include <randombytes.h>
-
-static void zen_rng_zeroize(void *buffer, size_t len) {
-	volatile uint8_t *out = buffer;
-	while(len--) *out++ = 0;
-}
 
 int zen_entropy_fill(void *buffer, size_t len) {
 	if(len == 0) return 0;
@@ -68,7 +64,6 @@ int zen_entropy_fill(void *buffer, size_t len) {
 
 int zen_rng_init(zenroom_t *Z, const void *seed, size_t seed_len) {
 	if(!Z || Z->random_generator || !seed || seed_len == 0 || seed_len > INT_MAX) return -1;
-	/* The RNG outlives any temporary allocator policy, so own it directly. */
 	RNG *rng = (RNG*)malloc(sizeof(csprng));
 	if(!rng) {
 		_err( "Error allocating new random number generator");
@@ -89,7 +84,7 @@ int zen_rng_reseed(zenroom_t *Z, const void *seed, size_t seed_len) {
 	if(!raw) return -1;
 	memcpy(raw, seed, seed_len);
 	AMCL_(RAND_seed)((RNG *)Z->random_generator, (int)seed_len, raw);
-	zen_rng_zeroize(raw, seed_len);
+	zen_memory_zero(raw, seed_len);
 	free(raw);
 	return 0;
 }
@@ -109,7 +104,7 @@ int zen_rng_callback_fill(void *context, void *buffer, size_t len) {
 void zen_rng_clear(zenroom_t *Z) {
 	if(!Z || !Z->random_generator) return;
 	RAND_clean((RNG *)Z->random_generator);
-	zen_rng_zeroize(Z->random_generator, sizeof(RNG));
+	zen_memory_zero(Z->random_generator, sizeof(RNG));
 	free(Z->random_generator);
 	Z->random_generator = NULL;
 }
