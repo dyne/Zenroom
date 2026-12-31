@@ -223,6 +223,8 @@ typedef struct {
 	int sfpool_blocksize;
 
 	int exitcode;
+
+	struct sfpool_t *keyring_pool;
 } zenroom_t;
 
 /*

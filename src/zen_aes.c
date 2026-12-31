@@ -23,6 +23,7 @@
 #include <strings.h>
 
 #include <zen_octet.h>
+#include <zen_memory.h>
 #include <lua_functions.h>
 
 #include <zenroom.h>
@@ -91,17 +92,6 @@ static const octet *aes_octet_arg(lua_State *L, int n, const char *name) {
 	return o;
 }
 
-static octet *aes_new_output(lua_State *L, int size) {
-	const int top = lua_gettop(L);
-	octet *output = o_new(L, size);
-	// A failed storage allocation may leave an octet without a valid refcount.
-	if(!output && lua_gettop(L) > top && luaL_testudata(L, -1, "zenroom.octet")) {
-		lua_pushnil(L);
-		lua_setmetatable(L, -2);
-	}
-	return output;
-}
-
 static int aes_ctr_process(lua_State *L) {
 	if(lua_gettop(L) != 4)
 		return luaL_error(L, "AES-CTR expects a key, message and counter");
@@ -114,7 +104,7 @@ static int aes_ctr_process(lua_State *L) {
 	if(counter->len != 16)
 		return luaL_error(L, "AES-CTR counter must be 16 bytes");
 
-	octet *output = aes_new_output(L, input->len);
+	octet *output = o_new(L, input->len);
 	if(!output)
 		return luaL_error(L, "Could not allocate AES-CTR output");
 
@@ -138,7 +128,7 @@ static bool aes_gcm_run(const octet *key, const octet *iv, const octet *header,
 	}
 	if(success)
 		GCM_finish(&context, tag);
-	sfutil_zero(&context, sizeof(context));
+	zen_memory_zero(&context, sizeof(context));
 	return success;
 }
 
@@ -166,11 +156,11 @@ static int aes_gcm_process(lua_State *L, bool decrypt) {
 	const octet *header = argc > mandatory ? aes_octet_arg(L, mandatory + 1, "header") : NULL;
 
 	// Allocate the Lua result before any provisional plaintext exists.
-	octet *output = aes_new_output(L, input->len);
+	octet *output = o_new(L, input->len);
 	if(!output)
 		return luaL_error(L, "Could not allocate AES-GCM output");
 	if(!decrypt) {
-		octet *output_tag = aes_new_output(L, GCM_TAG_BYTES);
+		octet *output_tag = o_new(L, GCM_TAG_BYTES);
 		if(!output_tag) {
 			o_free(L, output);
 			return luaL_error(L, "Could not allocate AES-GCM tag");
@@ -201,8 +191,8 @@ static int aes_gcm_process(lua_State *L, bool decrypt) {
 		memcpy(output->val, scratch, (size_t)input->len);
 		output->len = input->len;
 	}
-	sfutil_zero(tag_bytes, sizeof(tag_bytes));
-	sfutil_zero(scratch, (uint32_t)scratch_size);
+	zen_memory_zero(tag_bytes, sizeof(tag_bytes));
+	zen_memory_zero(scratch, scratch_size);
 	zfree(scratch);
 	if(!verified) {
 		o_free(L, output);

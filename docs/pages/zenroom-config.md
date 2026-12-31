@@ -156,9 +156,21 @@ during the run phase.
 
 *Default*: 1024 (1GB)
 
-## Secure memory block num and size
+## Keyring memory pool configuration
 
 Syntax and values: **memblocknum=dec (default 64)**,**memblocksize=dec (default 256)**
 
-Number of blocks and size of each block in size, defining the space of memory allocated for the secure pool used in Zenroom for sensitive values during operation (internal [sailfish-pool](https://github.com/dyne/sailfish-pool/))
+These options set the number and size of blocks in each VM's reserved keyring
+arena. Ordinary Lua objects and octets use the system allocator. The existing
+keyring API keeps its current storage until the guarded transition. Builds for
+Cortex-M have no OS entropy provider for the pool and start without a reserved
+arena.
+
+The vendored [Sailfish Pool](https://github.com/dyne/sailfish-pool) header comes
+from local commit `db53b8aba4e606a6c7a5fef532b3adacb38038fe` and uses the
+GPL-3.0-or-later license in `LICENSES/GPL-3.0-or-later.txt`.
+Run `sha256sum -c src/sfpool.sha256` from the repository root to verify the
+pin. Sailfish takes release entropy directly from the OS or JavaScript host.
+It can complete both overwrites after the VM RNG has been cleared, without
+changing fixed-seed VM output.
 

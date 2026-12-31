@@ -1168,7 +1168,7 @@ static int big_to_hex(lua_State *L) {
 	octet *o = NULL;
 	big *a = big_arg(L, 1); SAFE_GOTO(a, ALLOCATE_BIG_ERR);
 	o = new_octet_from_big(L,a); SAFE_GOTO(o, "Could not create octet from BIG");
-	push_octet_to_hex_string(L,o);
+	SAFE_GOTO(push_octet_to_hex_string(L,o) == LUA_OK, MALLOC_ERROR);
 end:
 	o_free(L, o);
 	big_free(L, a);

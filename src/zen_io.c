@@ -32,6 +32,7 @@
 
 #include <zen_error.h>
 #include <zen_octet.h>
+#include <zen_memory.h>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -165,7 +166,9 @@ int printerr(lua_State *L, const octet *o) {
 	*(p + o->len + 1) = '\0';
 	Z->stderr_pos += o->len + 1;
   } else if(o) {
-	  char *t = calloc(o->len +8, sizeof(char));
+	  size_t capacity = (size_t)o->len + 2;
+	  char *t = malloc(capacity);
+	  if(!t) return 1;
 	  memcpy(t, o->val, o->len);
 	  t[o->len] = '\n';
 	  t[o->len+1] = 0x0;
@@ -179,7 +182,7 @@ int printerr(lua_State *L, const octet *o) {
 #else
 	zen_raw_write(STDERR_FILENO, t, o->len+1);
 #endif
-	zfree(t);
+	zen_memory_free(t, capacity);
   } else
 	func(L, "printerr of an empty string");	
   END(0);
@@ -221,6 +224,7 @@ int zen_log(lua_State *L, log_priority prio, const octet *o) {
   if(!o) return 0;
 #ifdef __ANDROID__
   char *t = calloc(o->len+1,sizeof(char));
+  if(!t) return 1;
   memcpy(t,o->val,o->len);
   t[o->len] = 0x0;
   __android_log_print(prio, "ZEN", "%s", t);

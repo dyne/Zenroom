@@ -65,6 +65,7 @@
 #include <encoding.h>
 #include <zen_error.h>
 #include <zen_octet.h>
+#include <zen_memory.h>
 #include <zen_big.h>
 #include <zen_float.h>
 #include <zen_time.h>
@@ -114,13 +115,51 @@ lua_Number optnumber_nullable(lua_State *L, int idx, lua_Number def, int *isvali
 
 //
 
-void push_octet_to_hex_string(lua_State *L, octet *o) {
-	// string len = double +1
-	char *s = zmalloc((o->len<<1)+1); SAFEV(s, MALLOC_ERROR);
+static int push_string(lua_State *L) {
+	const char *s = lua_touserdata(L, 1);
+	size_t len = (size_t)lua_tointeger(L, 2);
+	lua_pushlstring(L, s, len);
+	return 1;
+}
+
+static int push_temporary_string(lua_State *L, const char *s, size_t len) {
+	// Lua can raise on allocation failure, so keep the buffer owner outside the call.
+	lua_pushcfunction(L, push_string);
+	lua_pushlightuserdata(L, (void *)s);
+	lua_pushinteger(L, (lua_Integer)len);
+	return lua_pcall(L, 2, 1, 0);
+}
+
+static int new_octet(lua_State *L) {
+	return o_new(L, (int)lua_tointeger(L, 1)) ? 1 : 0;
+}
+
+static octet *new_octet_with_temporary(lua_State *L, int size) {
+	lua_pushcfunction(L, new_octet);
+	lua_pushinteger(L, size);
+	int status = lua_pcall(L, 1, 1, 0);
+	octet *o = status == LUA_OK ? lua_touserdata(L, -1) : NULL;
+	if(!o) lua_pop(L, 1);
+	return o;
+}
+
+static void finish_encoding(lua_State *L, const octet *o, char *s,
+			    size_t len, size_t capacity) {
+	int status = push_temporary_string(L, s, len);
+	zen_memory_free(s, capacity);
+	o_free(L, o);
+	if(status != LUA_OK) lua_error(L);
+}
+
+int push_octet_to_hex_string(lua_State *L, octet *o) {
+	size_t len = (size_t)o->len * 2;
+	char *s = zmalloc(len + 1);
+	if(!s) return LUA_ERRMEM;
 	buf2hex(s, o->val, o->len);
-	lua_pushstring(L,s);
-	zfree(s);
-	return;
+	int status = push_temporary_string(L, s, len);
+	zen_memory_free(s, len + 1);
+	if(status != LUA_OK) lua_pop(L, 1);
+	return status;
 }
 
 extern const int8_t b58digits_map[];
@@ -179,14 +218,12 @@ octet* o_alloc(lua_State *L, int size) {
 	register int os = sizeof(octet);
 	octet *o = zmalloc(os);
 	if(!o) {
-		zerror(L, "Cannot create octet, malloc failure: %s",
-			   strerror(errno));
+		_err("Cannot create octet, malloc failure: %s", strerror(errno));
 		return NULL; }
-	zenroom_t *Z = zen_get_context(L);
 	o->val = zmalloc(size +0x0f);
 	if(!o->val) {
-		zerror(L, "Cannot create octet value, malloc: %s",
-			   strerror(errno));
+		_err("Cannot create octet value, malloc: %s", strerror(errno));
+		zfree(o);
 		return NULL; }
 	o->max = size;
 	o->len = 0;
@@ -195,16 +232,22 @@ octet* o_alloc(lua_State *L, int size) {
 	return(o);
 }
 
+static void o_release_value(octet *o) {
+	if(!o->val) return;
+	/* Octets can hold secret bytes beyond their current length. */
+	if(o->max > 0)
+		zen_memory_zero(o->val, (size_t)o->max);
+	zfree(o->val);
+	o->val = NULL;
+}
+
 void o_free(lua_State *L, const octet *o) {
 	(void)L;
 	if(HEDLEY_UNLIKELY(o==NULL)) return; // accepts NULL args with no errors
 	octet *t = (octet*)o; // remove const static check
 	t->ref--;
 	if(t->ref>0) return;
-	if(HEDLEY_LIKELY(t->val!=NULL)) {
-		zfree(t->val);
-		t->val = NULL;
-	}
+	o_release_value(t);
 	// Heap-allocated octets (from o_alloc) have ref=0 initially;
 	// after decrement ref==-1 → free the struct.
 	// Userdata-backed octets (from o_new) have ref=1 initially;
@@ -226,6 +269,7 @@ octet* o_new(lua_State *L, const int size) {
 	if(HEDLEY_UNLIKELY(o==NULL)) {
 		zerror(L, "Cannot create octet, lua_newuserdata failure");
 		return NULL; }
+	*o = (octet){ .max = size, .ref = 1 };
 	luaL_getmetatable(L, "zenroom.octet");
 	lua_setmetatable(L, -2);
 	o->val = zmalloc(size +0x0f);
@@ -233,9 +277,6 @@ octet* o_new(lua_State *L, const int size) {
 		zerror(L, "Cannot create octet, malloc failure");
 		zerror(L, "%s: %s",__func__,strerror(errno));
 		return NULL; }
-	o->len = 0;
-	o->max = size;
-	o->ref = 1;
 	// func(L, "new octet (%u bytes)",size);
 	return(o);
 }
@@ -323,6 +364,7 @@ const octet* o_arg(lua_State *L, int n) {
 	}
 	if( lua_isnil(L, n) || lua_isnone(L, n) ) {
 		o = o_alloc(L, 1);
+		if(!o) return NULL;
 		o->val[0] = 0x00;
 		o->len = 0;
 		return(o);
@@ -395,11 +437,7 @@ int o_destroy(lua_State *L) {
 	octet *o = (octet*)ud;
 	o->ref--;
 	if(o->ref > 0) return 0;
-	if(o->val) {
-		zfree(o->val);
-		o->val = NULL;
-	}
-//	zfree(o);
+	o_release_value(o);
 	return 0;
 }
 
@@ -714,8 +752,8 @@ static int from_base58(lua_State *L) {
 	tmp = zmalloc(binmax); SAFE_GOTO(tmp, MALLOC_ERROR);
 	// size_t binmax = len + len + len;
 	size_t binlen = binmax;
-	SAFE(b58tobin((void*)tmp, &binlen, s, len), "Error in conversion from base58");
-	octet *o = o_new(L, binlen); SAFE_GOTO(o, CREATE_OCT_ERR);
+	SAFE_GOTO(b58tobin((void*)tmp, &binlen, s, len), "Error in conversion from base58");
+	octet *o = new_octet_with_temporary(L, binlen); SAFE_GOTO(o, CREATE_OCT_ERR);
 	if(binlen>binmax) {
 		memcpy(o->val,&tmp[binlen-binmax],binmax);
 	} else {
@@ -723,7 +761,7 @@ static int from_base58(lua_State *L) {
 	}
 	o->len = binlen;
 end:
-	zfree(tmp);
+	zen_memory_free(tmp, binmax);
 	if(failed_msg) {
 		THROW(failed_msg);
 	}
@@ -904,9 +942,10 @@ static int to_segwit_address(lua_State *L) {
 	SAFE_GOTO(s[i] == '\0' && (strncmp(hrp, "bc", 2) == 0 || strncmp(hrp, "tb", 2) == 0), "Invalid human readable part");
 	result = zmalloc(73+strlen(hrp)); SAFE_GOTO(result, MALLOC_ERROR);
 	SAFE_GOTO(segwit_addr_encode(result, hrp, witver, (uint8_t*)o->val, o->len), "Cannot be encoded to segwit format");
-	lua_pushstring(L,result);
+	finish_encoding(L, o, result, strlen(result), 73 + strlen(hrp));
+	END(1);
 end:
-	if(result) zfree(result);
+	if(result) zen_memory_free(result, 73 + strlen(hrp));
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -972,7 +1011,8 @@ static int from_base32_crockford(lua_State *L) {
 	const char *s_in = lua_tostring(L, 1);
 	luaL_argcheck(L, s_in != NULL, 1, "base32 string expected");
 	int use_checksum = lua_toboolean(L, 2);
-	char *s = zmalloc(strlen(s_in) + 1); SAFE_GOTO(s, MALLOC_ERROR);
+	size_t capacity = strlen(s_in) + 1;
+	char *s = zmalloc(capacity); SAFE_GOTO(s, MALLOC_ERROR);
 	int k = 0;
 	for (int i = 0; s_in[i]; i++) {
 		if (s_in[i] != '-') s[k++] = s_in[i];
@@ -980,11 +1020,11 @@ static int from_base32_crockford(lua_State *L) {
 	s[k] = '\0';
 	int len_in = is_base32_crockford(s, use_checksum); SAFE_GOTO(len_in, "Invalid Crockford base32 sequence");
 	int max_len_out = len_in * 5 / 8;
-	octet *o = o_new(L, max_len_out); SAFE_GOTO(o, CREATE_OCT_ERR);
+	octet *o = new_octet_with_temporary(L, max_len_out); SAFE_GOTO(o, CREATE_OCT_ERR);
 	int decoded_len = b32crockford_decode(o->val, s, use_checksum); SAFE_GOTO(decoded_len, "Crockford base32 decoding failed");
 	o->len = decoded_len;
 end:
-	if (s) zfree(s);
+	zen_memory_free(s, capacity);
 	if(failed_msg) {
 		THROW(failed_msg);
 	}
@@ -1046,11 +1086,11 @@ static int from_uuid(lua_State *L) {
 		SAFE_GOTO(s[positions[i]] == '-', "Invalid '-' position in uuid");
 	}
 	//check if the input string is hexadecimal
-	exs = strdup(s);
+	exs = strdup(s); SAFE_GOTO(exs, MALLOC_ERROR);
 	for(char *p = (char*)exs; *p!=0x0; p++) if(*p=='-') *p = 'aa';
 	SAFE_GOTO(is_hex(L, exs), "Invalid hex sequence in uuid");
-	tmp = strdup(s);
-	octet *o = o_new(L,UUID_STR_LEN+1); SAFE_GOTO(o, CREATE_OCT_ERR);
+	tmp = strdup(s); SAFE_GOTO(tmp, MALLOC_ERROR);
+	octet *o = new_octet_with_temporary(L, UUID_STR_LEN + 1); SAFE_GOTO(o, CREATE_OCT_ERR);
 	// replace all '-' with zero
 	for(char *p = (char*)tmp; *p!=0x0; p++) if(*p=='-') *p = 0x0;
 	SAFE_GOTO(hex2buf(o->val, tmp     ) == 4  &&
@@ -1060,8 +1100,8 @@ static int from_uuid(lua_State *L) {
 		hex2buf(o->val + 10,  tmp + 24) == 6, "Invalid parsed uuid");
 	o->len = 16;
 end:
-	if(tmp) zfree(tmp);
-	if(exs) zfree(exs);
+	zen_memory_free(tmp, UUID_STR_LEN + 1);
+	zen_memory_free(exs, UUID_STR_LEN + 1);
 	if(failed_msg) {
 		THROW(failed_msg);
 	}
@@ -1188,9 +1228,9 @@ static int to_base64 (lua_State *L) {
 	newlen = ((3+(4*(o->len/3))) & ~0x03)+0x0f;
 	b = zmalloc(newlen); SAFE_GOTO(b, MALLOC_ERROR);
 	OCT_tobase64(b,(octet*)o);
-	lua_pushstring(L,b);
+	finish_encoding(L, o, b, strlen(b), newlen);
+	END(1);
 end:
-	if(b) zfree(b);
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1216,9 +1256,9 @@ static int to_url64 (lua_State *L) {
 	b = zmalloc(newlen); SAFE_GOTO(b, MALLOC_ERROR);
 	// b[0]='u';b[1]='6';b[2]='4';b[3]=':';
 	U64encode(b,o->val,o->len);
-	lua_pushstring(L,b);
+	finish_encoding(L, o, b, strlen(b), newlen);
+	END(1);
 end:
-	if(b) zfree(b);
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1262,11 +1302,14 @@ static int to_base58(lua_State *L) {
 	size_t maxlen = o->len <<1;
 	b = zmalloc(maxlen); SAFE_GOTO(b, MALLOC_ERROR);
 	size_t b58len = maxlen;
-	b58enc(b, &b58len, o->val, o->len);
-	// b[b58len] = '\0'; // already present in libbase58
-	lua_pushstring(L,b);
+	if(!b58enc(b, &b58len, o->val, o->len)) {
+		zen_memory_free(b, maxlen);
+		failed_msg = "Failed to encode to base58";
+		goto end;
+	}
+	finish_encoding(L, o, b, b58len - 1, maxlen);
+	END(1);
 end:
-	if(b) zfree(b);
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1289,9 +1332,9 @@ static int to_base45 (lua_State *L) {
 	int newlen = b45encode(NULL, o->val, o->len);
 	b = zmalloc(newlen); SAFE_GOTO(b, MALLOC_ERROR);
 	b45encode(b, o->val, o->len);
-	lua_pushstring(L, b);
+	finish_encoding(L, o, b, strlen(b), newlen);
+	END(1);
 end:
-	if(b) zfree(b);
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1314,9 +1357,9 @@ static int to_base32(lua_State *L) {
 	int newlen = ((o->len + 4) / 5) * 8;
 	b = zmalloc(newlen + 1);  SAFE_GOTO(b, MALLOC_ERROR);
 	b32encode(b, o->val, o->len);
-	lua_pushstring(L, b);
+	finish_encoding(L, o, b, strlen(b), newlen + 1);
+	END(1);
 end:
-	if(b) zfree(b);
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1339,6 +1382,7 @@ static int to_base32_crockford(lua_State *L) {
 	BEGIN();
 	char *failed_msg = NULL;
 	char *tmp = NULL;
+	size_t capacity = 0;
 	const octet *o = o_arg(L, 1); SAFE_GOTO(o, ALLOCATE_OCT_ERR);
 	int use_checksum = lua_toboolean(L, 2);
 	int hyphen_pos = 0;
@@ -1350,21 +1394,23 @@ static int to_base32_crockford(lua_State *L) {
 	}
 	int raw_len = ((o->len + 4) / 5) * 8;
 	if (use_checksum) raw_len += 1;
-	tmp = zmalloc(raw_len + 1); SAFE_GOTO(tmp, MALLOC_ERROR);
+	capacity = raw_len + 1;
+	tmp = zmalloc(capacity); SAFE_GOTO(tmp, MALLOC_ERROR);
 	b32crockford_encode(tmp, o->val, o->len, use_checksum);
-	if (hyphen_pos > 0 && hyphen_pos < strlen(tmp)) {
-		size_t len = strlen(tmp);
+	size_t len = strlen(tmp);
+	if (hyphen_pos > 0 && (size_t)hyphen_pos < len) {
 		char *b = zmalloc(len + 2); SAFE_GOTO(b, MALLOC_ERROR);
 		memcpy(b, tmp, hyphen_pos);
 		b[hyphen_pos] = '-';
 		strcpy(b + hyphen_pos + 1, tmp + hyphen_pos); 
-		lua_pushstring(L, b);
-		zfree(b);
-	} else {
-		lua_pushstring(L, tmp);
+		zen_memory_free(tmp, capacity);
+		finish_encoding(L, o, b, len + 1, len + 2);
+		END(1);
 	}
+	finish_encoding(L, o, tmp, len, capacity);
+	END(1);
 end:
-	if(tmp) zfree(tmp);
+	zen_memory_free(tmp, capacity);
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1388,9 +1434,10 @@ static int to_mnemonic(lua_State *L) {
 	SAFE_GOTO(o->len <= 32, "Invalid argument, octet too long for mnemonic encoding");
 	result = zmalloc(24 * 10); SAFE_GOTO(result, MALLOC_ERROR);
 	SAFE_GOTO(mnemonic_from_data(result, o->val, o->len), "Failed to encode to mnemonic");
-	lua_pushstring(L, result);
+	finish_encoding(L, o, result, strlen(result), 24 * 10);
+	END(1);
 end:
-	if(result) zfree(result);
+	zen_memory_free(result, 24 * 10);
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1466,9 +1513,9 @@ static int to_string(lua_State *L) {
 	OCT_toStr((octet*)o, s); // TODO: inverted function signature, see
 					 // https://github.com/milagro-crypto/milagro-crypto-c/issues/291
 	s[o->len] = '\0'; // make sure string is NULL terminated
-	lua_pushlstring(L, s, o->len);
+	finish_encoding(L, o, s, o->len, (size_t)o->len + 2);
+	END(1);
 end:
-	if(s) zfree(s);
 	o_free(L, o);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1488,7 +1535,7 @@ int to_hex(lua_State *L) {
 	char *failed_msg = NULL;
 	const octet *o = o_arg(L,1); SAFE_GOTO(o, ALLOCATE_OCT_ERR);
 	if(!o->len) { lua_pushnil(L); goto end; }
-	push_octet_to_hex_string(L, (octet*)o);
+	SAFE_GOTO(push_octet_to_hex_string(L, (octet*)o) == LUA_OK, MALLOC_ERROR);
 end:
 	o_free(L, o);
 	if(failed_msg) {
@@ -1526,8 +1573,8 @@ static int to_bin(lua_State *L) {
 		is[0] = oo>>7 & 0x1 ? '1':'0';
 	}
 	s[o->len*8] = 0x0;
-	lua_pushstring(L,s);
-	zfree(s);
+	finish_encoding(L, o, s, (size_t)o->len * 8, (size_t)o->len * 8 + 2);
+	END(1);
 end:
 	o_free(L, o);
 	if(failed_msg) {
@@ -2590,24 +2637,15 @@ static int and_grow(lua_State *L) {
 	int max = _max(x->len, y->len);
 	octet *n = o_new(L,max); SAFE_GOTO(n, CREATE_OCT_ERR);
 	// copy to remove const
-	x_copy = o_alloc(L, x->len); SAFE_GOTO(x_copy, ALLOCATE_OCT_ERR);
+	x_copy = o_alloc(L, max); SAFE_GOTO(x_copy, ALLOCATE_OCT_ERR);
 	memcpy(x_copy->val,x->val,x->len);
 	x_copy->len = x->len;
-	y_copy = o_alloc(L, y->len); SAFE_GOTO(y_copy, ALLOCATE_OCT_ERR);
+	y_copy = o_alloc(L, max); SAFE_GOTO(y_copy, ALLOCATE_OCT_ERR);
 	memcpy(y_copy->val,y->val,y->len);
 	y_copy->len = y->len;
 
-	// pad first arg with zeroes
-	if(x_copy->len < max) {
-		x_copy->val = zrealloc(x_copy->val, max);
-		x_copy->max = max;
-		OCT_pad(x_copy, max);
-	}
-	if(y_copy->len < max) {
-		y_copy->val = zrealloc(y_copy->val, max);
-		y_copy->max = max;
-		OCT_pad(y_copy, max);
-	}
+	OCT_pad(x_copy, max);
+	OCT_pad(y_copy, max);
 
 	OCT_copy(n, x_copy);
 	OCT_and(n, y_copy);
@@ -2703,24 +2741,15 @@ static int or_grow(lua_State *L) {
 	int max = _max(x->len, y->len);
 	octet *n = o_new(L,max); SAFE_GOTO(n, CREATE_OCT_ERR);
 	// copy to remove const
-	x_copy = o_alloc(L, x->len); SAFE_GOTO(x_copy, ALLOCATE_OCT_ERR);
+	x_copy = o_alloc(L, max); SAFE_GOTO(x_copy, ALLOCATE_OCT_ERR);
 	memcpy(x_copy->val,x->val,x->len);
 	x_copy->len = x->len;
-	y_copy = o_alloc(L, y->len); SAFE_GOTO(y_copy, ALLOCATE_OCT_ERR);
+	y_copy = o_alloc(L, max); SAFE_GOTO(y_copy, ALLOCATE_OCT_ERR);
 	memcpy(y_copy->val,y->val,y->len);
 	y_copy->len = y->len;
 
-	// pad first arg with zeroes
-	if(x_copy->len < max) {
-		x_copy->val = zrealloc(x_copy->val, max);
-		x_copy->max = max;
-		OCT_pad(x_copy, max);
-	}
-	if(y_copy->len < max) {
-		y_copy->val = zrealloc(y_copy->val, max);
-		y_copy->max = max;
-		OCT_pad(y_copy, max);
-	}
+	OCT_pad(x_copy, max);
+	OCT_pad(y_copy, max);
 
 	OCT_copy(n, x_copy);
 	OCT_or(n, y_copy);

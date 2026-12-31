@@ -128,8 +128,8 @@ Put reusable crypto logic in `crypto_*.lua`. Check
 - For Lua userdata follow the corresponding `src/zen_*.c`, its `luaopen_*`
   entry and registration in `src/lua_modules.c`. Preserve names and octet
   conversions. Match ownership and cleanup on every exit path. Distinguish
-  borrowed userdata from temporary clones. Pair pool allocations with
-  `zfree` and use the module's release helpers.
+  borrowed userdata from temporary clones. Pair `zmalloc` with `zfree` and
+  use `o_free` to release octet clones and wipe their contents.
 - [src/api_hash.c](src/api_hash.c) handles hashing and PBKDF2.
   [src/api_sign.c](src/api_sign.c) accepts `eddsa`, `p256` and `mldsa44`.
   These hex APIs can call Lua internally. Check both the call status and the

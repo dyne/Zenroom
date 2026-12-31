@@ -50,6 +50,9 @@
 #endif
 
 #include <zenroom.h>
+#include <zen_memory.h>
+#include <zen_octet.h>
+#include <zen_keyring_pool.h>
 
 // hex2oct used to import hex sequence into rng seed
 #include <encoding.h>
@@ -57,15 +60,8 @@
 // print functions
 #include <mutt_sprintf.h>
 
-// GLOBAL INSTANCE TO MEM POOL
-#include <sfpool.h>
-void *restrict ZMM = NULL;
-
 // GLOBAL POINTER TO ZENROOM CONTEXT
 void *ZEN = NULL;
-
-// prototypes from zen_octet.c
-extern void push_buffer_to_octet(lua_State *L, char *p, size_t len);
 
 // prototypes from lua_modules.c
 extern int zen_require_override(lua_State *L, const int restricted);
@@ -77,10 +73,6 @@ extern void zen_add_io(lua_State *L);
 extern void zen_add_parse(lua_State *L);
 // prototype from zen_config.c
 extern int zen_conf_parse(zenroom_t *ZZ, const char *configuration);
-
-// prototype from zen_memory.c
-extern void *sys_memory_manager(void *ud, void *ptr, size_t osize, size_t nsize);
-extern void *sfpool_memory_manager(void *ud, void *ptr, size_t osize, size_t nsize);
 
 // prototypes from lua_functions.c
 extern int zen_setenv(lua_State *L, const char *key, const char *val);
@@ -99,12 +91,28 @@ int zen_lua_panic (lua_State *L) {
 	return 0;  /* return to Lua to abort */
 }
 
-int zen_init_pmain(lua_State *L) { // protected mode init
+struct zen_init_args {
+	const char *keys;
+	const char *data;
+	const char *extra;
+	const char *context;
+};
 
-	// Set zenroom context as a global in lua
-	// this will be freed on lua_close
-	// lua_pushlightuserdata(L, Z);
-	// lua_setglobal(L, "_Z");
+static int zen_init_pmain(lua_State *L) {
+	const struct zen_init_args *args = lua_touserdata(L, 1);
+	lua_pop(L, 1);
+	zenroom_t *Z = zen_get_context(L);
+
+	lua_gc(L, LUA_GCGEN, 0, 0);
+	lua_gc(L, LUA_GCSTOP); // runs GC only manually
+	if(Z->logformat == LOG_JSON) json_start(L);
+
+	lua_pushinteger(L, Z->debuglevel);
+	lua_setglobal(L, "DEBUG");
+	zen_setenv(L, "STR_MAXITER", Z->str_maxiter);
+	zen_setenv(L, "STR_MAXMEM", Z->str_maxmem);
+	if(Z->scope == SCOPE_GIVEN)
+		zen_setenv(L, "ZENCODE_SCOPE", "GIVEN");
 
 	// initialise global variables
 #if defined(VERSION)
@@ -137,9 +145,6 @@ int zen_init_pmain(lua_State *L) { // protected mode init
 	zen_setenv(L, "GITLOG", GITLOG);
 #endif
 
-	// zen_setenv(L, "MEMMANAGER", "libc");
-	// act(L,"Memory manager: libc");
-
 	// open all standard lua libraries
 	luaL_openlibs(L);
 	// load our own openlibs and extensions
@@ -149,26 +154,52 @@ int zen_init_pmain(lua_State *L) { // protected mode init
 	zen_add_random(L);
 
 	zen_require_override(L,0);
-	if(!zen_lua_init(L)) {
-		zerror(L, "Initialisation of lua scripts failed");
-		return(LUA_ERRRUN);
-	}
+	if(!zen_lua_init(L))
+		return luaL_error(L, "Initialisation of lua scripts failed");
 
-	zenroom_t *Z = zen_get_context(L);
-	if(Z->logformat == LOG_JSON)
-	  luaL_dostring(L, "CONF.debug.format='compact'");
+	if(Z->logformat == LOG_JSON && luaL_dostring(L, "CONF.debug.format='compact'"))
+		return lua_error(L);
 	if(Z->scope == SCOPE_GIVEN) {
-	  luaL_dostring(L, "CONF.exec.scope='given'");
-	  luaL_dostring(L, "CONF.parser.strict_match=false");
-	  luaL_dostring(L, "CONF.missing.fatal=false");
-	  luaL_dostring(L, "CONF.debug.format='compact'");
-	} else { // SCOPE_FULL is default
-	  luaL_dostring(L, "CONF.exec.scope='full'");
+		if(luaL_dostring(L, "CONF.exec.scope='given'\n"
+				    "CONF.parser.strict_match=false\n"
+				    "CONF.missing.fatal=false\n"
+				    "CONF.debug.format='compact'"))
+			return lua_error(L);
+	} else if(luaL_dostring(L, "CONF.exec.scope='full'")) {
+		return lua_error(L);
 	}
-	return(LUA_OK);
-}
 
-#include <lstate.h>
+	lua_gc(L, LUA_GCCOLLECT, 0);
+	func(L, "Initialized memory: %u KB", lua_gc(L, LUA_GCCOUNT, 0));
+
+	octet *seed = o_new(L, RANDOM_SEED_LEN);
+	if(!seed) return luaL_error(L, "Cannot allocate RNGSEED");
+	memcpy(seed->val, Z->random_seed, RANDOM_SEED_LEN);
+	seed->len = RANDOM_SEED_LEN;
+	lua_setglobal(L, "RNGSEED");
+	if(Z->zconf_rngseed[0] != 0x0)
+		act(L, "RNG seed fed by external configuration");
+
+	if(args->data) {
+		func(L, "declaring global: DATA");
+		zen_setenv(L, "DATA", args->data);
+	}
+	if(args->keys) {
+		func(L, "declaring global: KEYS");
+		zen_setenv(L, "KEYS", args->keys);
+	}
+	func(L, "declaring log format: %s", Z->logformat == LOG_JSON ? "JSON" : "TEXT");
+	zen_setenv(L, "LOGFMT", Z->logformat == LOG_JSON ? "JSON" : "TEXT");
+	if(args->extra) {
+		func(L, "declaring global: EXTRA");
+		zen_setenv(L, "EXTRA", args->extra);
+	}
+	if(args->context) {
+		func(L, "declaring global: CONTEXT");
+		zen_setenv(L, "CONTEXT", args->context);
+	}
+	return 0;
+}
 
 static void zen_init_defaults(zenroom_t *ZZ) {
 	memset(ZZ, 0, sizeof(*ZZ));
@@ -192,15 +223,17 @@ static void zen_init_defaults(zenroom_t *ZZ) {
 	ZZ->str_maxmem[2] = '2';
 	ZZ->str_maxmem[3] = '4';
 	ZZ->str_maxmem[4] = '\0';
-	// default memory pool blocks
+	// Retain the legacy pool configuration for keyring storage.
 	ZZ->sfpool_blocknum = 64;
 	ZZ->sfpool_blocksize = 256;
 }
 
-// initializes globals: Z, L (in this order)
-// zen_init_pmain is the Lua routine executed in protected mode
 zenroom_t *zen_init(const char *conf, const char *keys, const char *data) {
+	return zen_init_extra(conf, keys, data, NULL, NULL);
+}
 
+zenroom_t *zen_init_extra(const char *conf, const char *keys, const char *data,
+			const char *extra, const char *context) {
 	zenroom_t *ZZ = (zenroom_t*)malloc(sizeof(zenroom_t));
 	if(!ZZ) {
 		_err("%s: zenroom context allocation failed\n", __func__);
@@ -213,6 +246,11 @@ zenroom_t *zen_init(const char *conf, const char *keys, const char *data) {
 			_err( "Error parsing configuration: %s\n", conf);
 			goto fail;
 		}
+	}
+
+	if(!zen_keyring_pool_setup(ZZ)) {
+		_err("%s: keyring pool initialization failed\n", __func__);
+		goto fail;
 	}
 
 	// use RNGseed from configuration if present (deterministic mode)
@@ -236,32 +274,13 @@ zenroom_t *zen_init(const char *conf, const char *keys, const char *data) {
 	  goto fail;
 	}
 
-	// use the generative garbage collector
-	lua_gc(ZZ->lua, LUA_GCGEN);
-	lua_gc(ZZ->lua, LUA_GCSTOP); // runs GC only manually
-
-	// init log format if needed
-	if(ZZ->logformat == LOG_JSON) json_start(ZZ->lua);
-
-	// expose the debug level
-	lua_pushinteger(ZZ->lua, ZZ->debuglevel);
-	lua_setglobal (ZZ->lua, "DEBUG");
-
-	lua_pushstring(ZZ->lua, ZZ->str_maxiter);
-	lua_setglobal (ZZ->lua, "STR_MAXITER");
-
-	lua_pushstring(ZZ->lua, ZZ->str_maxmem);
-	lua_setglobal (ZZ->lua, "STR_MAXMEM");
-
-	if(ZZ->scope == SCOPE_GIVEN) {
-	  lua_pushstring(ZZ->lua, "GIVEN");
-	  lua_setglobal (ZZ->lua, "ZENCODE_SCOPE");
-	}
-
-	lua_atpanic(ZZ->lua, &zen_lua_panic); // as done in lauxlib luaL_newstate
-	lua_pushcfunction(ZZ->lua, &zen_init_pmain); // call protected mode init
+	// The Lua state already has room for these two stack entries.
+	lua_atpanic(ZZ->lua, &zen_lua_panic);
+	struct zen_init_args args = { keys, data, extra, context };
+	lua_pushcfunction(ZZ->lua, &zen_init_pmain);
+	lua_pushlightuserdata(ZZ->lua, &args);
 	ZEN = ZZ;
-	int status = lua_pcall(ZZ->lua, 0,   1,  0);
+	int status = lua_pcall(ZZ->lua, 1, 0, 0);
 
 	if(status != LUA_OK) {
 		char *_err = (status == LUA_ERRRUN) ? "Runtime error at initialization" :
@@ -270,69 +289,13 @@ zenroom_t *zen_init(const char *conf, const char *keys, const char *data) {
 			"Unknown error at initalization";
 		zerror(ZZ->lua, "%s: %s\n    %s", __func__, _err,
 		      lua_tostring(ZZ->lua, 1)); // lua's traceback string
-		zen_teardown(ZZ);
-		return NULL;
-	}
-
-	lua_gc(ZZ->lua, LUA_GCCOLLECT, 0);
-	func(ZZ->lua,"Initialized memory: %u KB",
-	    lua_gc(ZZ->lua,LUA_GCCOUNT,0));
-	// uncomment to restrict further requires
-	// zen_require_override(L,1);
-
-	// switch to internal memory manager
-	ZMM = malloc(sizeof(sfpool_t));
-	if(!ZMM) {
-		_err("%s: Sailfish pool context allocation failed\n", __func__);
 		goto fail;
 	}
-	if(sfpool_init((sfpool_t*)ZMM,
-					ZZ->sfpool_blocknum,
-					ZZ->sfpool_blocksize)==0) {
-		_err( "%s: Sailfish pool memory initialization failed\n", __func__);
-		goto fail;
-	}
-	lua_setallocf(ZZ->lua, sfpool_memory_manager, ZZ);
-
-	// expose the random seed for optional determinism
-	push_buffer_to_octet(ZZ->lua, ZZ->random_seed, RANDOM_SEED_LEN);
-	lua_setglobal(ZZ->lua, "RNGSEED");
-	if(ZZ->zconf_rngseed[0] != 0x0)
-	  act(ZZ->lua, "RNG seed fed by external configuration");
-
-	// load arguments if present
-	if(data) {
-		func(ZZ->lua, "declaring global: DATA");
-		zen_setenv(ZZ->lua,"DATA",data);
-	}
-	if(keys) {
-		func(ZZ->lua, "declaring global: KEYS");
-		zen_setenv(ZZ->lua,"KEYS",keys);
-	}
-	func(ZZ->lua, "declaring log format: %s",
-		 ZZ->logformat == LOG_JSON ? "JSON" : "TEXT");
-	  zen_setenv(ZZ->lua, "LOGFMT",
-				 ZZ->logformat == LOG_JSON ? "JSON" : "TEXT");
-	return(ZZ);
+	return ZZ;
 
 fail:
 	zen_teardown(ZZ);
 	return NULL;
-}
-
-zenroom_t *zen_init_extra(const char *conf, const char *keys, const char *data,
-			const char *extra, const char *context) {
-	zenroom_t *ZZ = zen_init(conf, keys, data);
-	if(!ZZ) return NULL;
-	if(extra) {
-		func(ZZ->lua, "declaring global: EXTRA");
-		zen_setenv(ZZ->lua,"EXTRA",extra);
-	}
-	if(context) {
-		func(ZZ->lua, "declaring global: CONTEXT");
-		zen_setenv(ZZ->lua,"CONTEXT",context);
-	}
-	return(ZZ);
 }
 
 void zen_teardown(zenroom_t *ZZ) {
@@ -343,17 +306,6 @@ void zen_teardown(zenroom_t *ZZ) {
 		act(L,"Memory used: %u KB",
 		    lua_gc(L,LUA_GCCOUNT,0));
 	}
-#ifdef PROFILING
-	if(L && ZMM) {
-		sfpool_t *p = (sfpool_t*)ZMM;
-		func(L,"🌊 sfpool init: %u blocks %u B each",
-			p->total_blocks, p->block_size);
-		func(L,"🌊 total alloc: %lu K",p->alloc_total/1024);
-		func(L,"🌊 sfpool miss: %u - %lu K",p->miss_total,p->miss_bytes/1024);
-		func(L,"🌊 sfpool hits: %u - %lu K",p->hits_total,p->hits_bytes/1024);
-	}
-#endif
-
 	// stateful RNG instance for deterministic mode
 	if(ZZ->random_generator) {
 		zen_rng_clear(ZZ);
@@ -363,15 +315,11 @@ void zen_teardown(zenroom_t *ZZ) {
 
 	if(L) {
 		lua_gc(L, LUA_GCCOLLECT, 0);
-		// this call here frees also Z (lightuserdata)
 		lua_close(L);
 	}
 	ZZ->lua = NULL;
-	if(ZMM) {
-		sfpool_teardown((sfpool_t*)ZMM);
-		free(ZMM);
-		ZMM = NULL;
-	}
+	// Lua finalizers can still release keyring blocks during close.
+	zen_keyring_pool_release(ZZ);
 	if(ZEN == ZZ) ZEN = NULL;
 	free(ZZ);
 }
@@ -391,7 +339,6 @@ int zen_exec_zencode(zenroom_t *ZZ, const char *script) {
 	zerror(L, "%s", lua_tostring(L, -1));
 	return ZZ->exitcode;
   }
-  // fastalloc32_status(ZMM);
   ZZ->exitcode = luaL_dostring
 	(L,"local _res, _err <const> = pcall( function() ZEN:parse(CONF.code.encoding.fun(CODE)) end)\n"
 	 "if not _res then exitcode(3) ZEN.OK = false error(_err,2) end\n");
@@ -400,7 +347,6 @@ int zen_exec_zencode(zenroom_t *ZZ, const char *script) {
 	zerror(L, "%s", lua_tostring(L, -1));
 	return ZZ->exitcode;
   }
-  // fastalloc32_status(ZMM);
   ZZ->exitcode = luaL_dostring
 	(L,"local _res, _err <const> = pcall( function() ZEN:run() end)\n"
 	 "if not _res then exitcode(2) ZEN.OK = false error(_err,2) end\n");
@@ -409,7 +355,6 @@ int zen_exec_zencode(zenroom_t *ZZ, const char *script) {
 	zerror(L, "%s", lua_tostring(L, -1));
 	return ZZ->exitcode;
   }
-  // fastalloc32_status(ZMM);
   if(ZZ->exitcode == SUCCESS) func(L, "Zencode successfully executed");
   return ZZ->exitcode;
 }

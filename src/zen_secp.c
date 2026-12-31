@@ -667,7 +667,7 @@ static int secp_output(lua_State *L) {
 	}
 	octet *o = o_new(L, SECP_COMPRESSED + 1); SAFE_GOTO(o, CREATE_OCT_ERR);
 	_secp_to_octet_compressed(o, e);
-	push_octet_to_hex_string(L, o);
+	SAFE_GOTO(push_octet_to_hex_string(L, o) == LUA_OK, MALLOC_ERROR);
 end:
 	secp_clone_free(L, e);
 	if (failed_msg) {
