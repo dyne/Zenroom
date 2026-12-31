@@ -20,7 +20,7 @@ if [[ $1 == *.lua ]]; then
 	node =ROOT=/test/zenroom_exec.js \
 		 =ROOT=/bindings/javascript/dist/main/zenroom.js "$1" "$conf" "$keys" "$data" "$sideload"
 elif [[ $1 == *.zen ]]; then
-	node =ROOT=/test/zencode_exec.js \
+	node =ROOT=/test/zencode_exec.mjs \
 		 =ROOT=/bindings/javascript/dist/main/zenroom.js "$1" "$conf" "$keys" "$data" "$sideload"
 else
 	echo "Unsupported script: $1"

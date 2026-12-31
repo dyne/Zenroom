@@ -67,6 +67,7 @@
 
 - Programming Lua
   - [Lua](/pages/lua.md "in Lua")
+  - [AES encryption](/pages/aes.md)
   - [Lua full reference](/pages/ldoc/o/README.md "in Lua")
 
 - Misc

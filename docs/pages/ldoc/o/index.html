@@ -114,12 +114,13 @@ This class allows to work with TIME objects.</td>
 	<tr>
 		<td class="name"  nowrap><a href="modules/AES.html">AES</a></td>
 		<td class="summary"><h1>Advanced Encryption Standard (AES)</h1>
-<p>  AES Block cipher in varoius modes.</td>
+<p>  Create a reusable AES object with <code>AES.new(&apos;AES-CTR&apos;)</code> or
+  <code>AES.new(&apos;AES-GCM&apos;)</code>.</p></td>
 	</tr>
 	<tr>
 		<td class="name"  nowrap><a href="modules/ECDH.html">ECDH</a></td>
-		<td class="summary"><h1>Elliptic Curve Diffie-Hellman encryption (ECDH)</h1>
-<p>  Asymmetric public/private key encryption technologies.</td>
+		<td class="summary"><h1>Elliptic Curve Diffie-Hellman (ECDH)</h1>
+<p>  This module provides ECDH key agreement and ECDSA signatures.</p></td>
 	</tr>
 	<tr>
 		<td class="name"  nowrap><a href="modules/ED.html">ED</a></td>

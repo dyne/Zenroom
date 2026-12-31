@@ -100,7 +100,8 @@ check-js: ## Run tests using the WASM build for Node
 	yarn --cwd bindings/javascript test
 	$(MAKE) wrap-js
 	meson setup meson/ build/ -D "tests=['lua','zencode']"
-	ninja -C meson test
+	ZENROOM_EXECUTABLE="${pwd}/zenroom" \
+		ZENCODE_EXECUTABLE="${pwd}/test/zencode_exec.mjs" ninja -C meson test
 
 check-rs: test-exec := ${pwd}/test/zenroom_exec_rs/target/debug/zenroom_exec_rs
 check-rs:

@@ -63,24 +63,15 @@
 <div id="content">
 
 <h1>Module <code>ECDH</code></h1>
-<p><h1>Elliptic Curve Diffie-Hellman encryption (ECDH)</h1>
-<p>  Asymmetric public/private key encryption technologies.</p>
 <p>
-<p>  ECDH encryption and ECDSA signing functionalities are provided by
-  this module. New keyring instances are instantiated by calling the
-  new() method, keys can be imported using the
-<p>  <code>
-  Alice = ECDH.new()
-  Bob = ECDH.new()
-  </code>
-<p>  One can create more keyrings in the same script and call them with
-  meaningful variable names to help making code more
-  understandable. Each keyring instance offers methods prefixed with
-  a double-colon that operate on arguments as well keys contained by
-  the keyring: this way scripting can focus on the identities
-  represented by each keyring, giving them names as 'Alice' or
-  'Bob'.
+
+<h1>Elliptic Curve Diffie-Hellman (ECDH)</h1>
+
+
+<p>  This module provides ECDH key agreement and ECDSA signatures.</p>
 </p>
+<p>  Use <a href="../modules/AES.html#">AES</a> for symmetric encryption with a derived key. Pass the
+  expected authentication tag to the AES-GCM decryption method.</p>
     <h3>Info:</h3>
     <ul>
         <li><strong>Copyright</strong>: Dyne.org foundation 2017-2020</li>
