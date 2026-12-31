@@ -29,6 +29,7 @@
 #include <strings.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 
 // Configuration parser, based on STB's C Lexer, see: stb_c_lexer.h
 
@@ -143,14 +144,36 @@ static int parse_prefixed_decimal(char *dst, size_t dst_len, const char *value,
 	return 1;
 }
 
-int zen_conf_parse(zenroom_t *ZZ, const char *configuration) {
+static int parse_pool_field(stb_lexer *lex, int *value) {
+	const char *start = lex->where_firstchar;
+	while(start > lex->input_stream && isspace((unsigned char)start[-1])) start--;
+	if(start != lex->input_stream && start[-1] != ',') return 0;
+	if(*value) return 0;
+
+	char *p = lex->parse_point;
+	while(p < lex->eof && isspace((unsigned char)*p)) p++;
+	if(p == lex->eof || *p++ != '=') return 0;
+	while(p < lex->eof && isspace((unsigned char)*p)) p++;
+
+	/* Read the digits before STB can saturate a 32-bit long. */
+	int n = 0;
+	while(p < lex->eof && *p >= '0' && *p <= '9') {
+		int digit = *p++ - '0';
+		if(n > (INT_MAX - digit) / 10) return 0;
+		n = n * 10 + digit;
+	}
+	while(p < lex->eof && isspace((unsigned char)*p)) p++;
+	if(!n || (p < lex->eof && *p != ',')) return 0;
+	lex->parse_point = p;
+	*value = n;
+	return 1;
+}
+
+static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t len) {
 	(void)stb__strchr;            // avoid compiler warnings
 	(void)stb__clex_parse_string; // for unused functions
-	if(!configuration) return 0;
-	register int p, len;
-	len = strnlen(configuration, MAX_CONFIG);
 	if(len<3) return 0;
-	for(p=0; p<len; p++) {
+	for(size_t p=0; p<len; p++) {
 	  if(isalnum(configuration[p])) continue;
 	  if(isspace(configuration[p])) continue;
 	  if(configuration[p]==',') continue;
@@ -160,10 +183,12 @@ int zen_conf_parse(zenroom_t *ZZ, const char *configuration) {
 	  return 0;
 	}
 	stb_lexer lex;
-	char lexbuf[MAX_CONFIG];
+	char lexbuf[MAX_CONFIG + 1];
 	zconf curconf = NIL;
+	int pool_count = 0;
+	int pool_size = 0;
 
-	stb_c_lexer_init(&lex, configuration, configuration+len, lexbuf, MAX_CONFIG);
+	stb_c_lexer_init(&lex, configuration, configuration+len, lexbuf, sizeof(lexbuf));
 	while (stb_c_lexer_get_token(&lex)) {
 		if (lex.token == CLEX_parse_error) {
 			_err( "%s: error parsing configuration: %s\n", __func__, configuration);
@@ -181,8 +206,17 @@ int zen_conf_parse(zenroom_t *ZZ, const char *configuration) {
 			if(strcasecmp(lex.string,"logfmt") ==0) { curconf = LOGFMT;  break; } // str
 			if(strcasecmp(lex.string,"maxiter")==0) { curconf = MAXITER; break; } // str
 			if(strcasecmp(lex.string,"maxmem")==0)  { curconf = MAXMEM;  break; } // str
-			if(strcasecmp(lex.string,"memblocknum")==0)  { curconf = MEMBLOCKNUM;  break; } // int
-			if(strcasecmp(lex.string,"memblocksize")==0)  { curconf = MEMBLOCKSIZE;  break; } // int
+			int *pool_field = NULL;
+			if(strcasecmp(lex.string,"memblocknum")==0) pool_field = &pool_count;
+			if(strcasecmp(lex.string,"memblocksize")==0) pool_field = &pool_size;
+			if(pool_field) {
+				if(!parse_pool_field(&lex, pool_field)) {
+					_err("Invalid keyring pool configuration\n");
+					return 0;
+				}
+				curconf = NIL;
+				break;
+			}
 			if(curconf==RNGSEED) {
 				if(!parse_prefixed_hex(ZZ->zconf_rngseed,
 						       sizeof(ZZ->zconf_rngseed),
@@ -245,8 +279,6 @@ int zen_conf_parse(zenroom_t *ZZ, const char *configuration) {
 
 		case CLEX_intlit:
 			if(curconf==VERBOSE) { ZZ->debuglevel = lex.int_number; break; }
-			if(curconf==MEMBLOCKNUM) { ZZ->sfpool_blocknum = lex.int_number; break; }
-			if(curconf==MEMBLOCKSIZE) { ZZ->sfpool_blocksize = lex.int_number; break; }
 			_err( "Invalid integer configuration\n");
 			curconf = NIL;
 			return 0;
@@ -261,5 +293,21 @@ int zen_conf_parse(zenroom_t *ZZ, const char *configuration) {
 				return 0;
 			}
 		}
+		if(pool_count) ZZ->sfpool_blocknum = pool_count;
+		if(pool_size) ZZ->sfpool_blocksize = pool_size;
 		return 1;
 	}
+
+int zen_conf_parse(zenroom_t *ZZ, const char *configuration) {
+	if(!configuration) return 0;
+	size_t len = strnlen(configuration, (size_t)MAX_CONFIG + 1);
+	if(len > MAX_CONFIG) {
+		_err("Configuration exceeds %u bytes\n", (unsigned int)MAX_CONFIG);
+		return 0;
+	}
+	if(!parse_configuration(ZZ, configuration, len)) {
+		_err("Error parsing configuration: %s\n", configuration);
+		return 0;
+	}
+	return 1;
+}

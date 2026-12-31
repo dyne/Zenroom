@@ -472,11 +472,63 @@ LUA_API lua_State *lua_tothread (lua_State *L, int idx) {
 ** a 'size_t'. (As the returned pointer is only informative, this
 ** conversion should not be a problem.)
 */
+/* Zenroom uses the spare metatable flag between the fast-TM cache and
+** the array-size flag. A sealed userdata's metatable must stay private. */
+#define SEALED_UDATA_MT (1u << 6)
+
+static int sealeduserdata (const TValue *o) {
+  return ttisfulluserdata(o) && uvalue(o)->metatable != NULL &&
+         (uvalue(o)->metatable->flags & SEALED_UDATA_MT) != 0;
+}
+
+int lua_issealeduserdata (lua_State *L, int idx) {
+  return sealeduserdata(index2value(L, idx));
+}
+
+int lua_sealuserdata (lua_State *L, int idx) {
+  const TValue *o;
+  int ok;
+  lua_lock(L);
+  o = index2value(L, idx);
+  ok = ttisfulluserdata(o) && uvalue(o)->metatable != NULL &&
+       uvalue(o)->nuvalue == 0;
+  if (ok)
+    uvalue(o)->metatable->flags |= SEALED_UDATA_MT;
+  lua_unlock(L);
+  return ok;
+}
+
+/* Look up only the requested field. The private metatable never enters a
+** debug-visible stack slot, including during return hooks. */
+int lua_getsealedfield (lua_State *L, int idx, const char *event) {
+  const TValue *o;
+  int result = LUA_TNIL;
+  lua_lock(L);
+  o = index2value(L, idx);
+  if (sealeduserdata(o)) {
+    Table *mt = uvalue(o)->metatable;
+    const TValue *field = luaH_getstr(mt, luaS_new(L, event));
+    if (!ttisnil(field)) {
+      setobj2s(L, L->top.p, field);
+      api_incr_top(L);
+      result = ttype(field);
+    }
+  }
+  lua_unlock(L);
+  return result;
+}
+
+lua_State *lua_mainthread (lua_State *L) {
+  return G(L)->mainthread;
+}
+
 LUA_API const void *lua_topointer (lua_State *L, int idx) {
   const TValue *o = index2value(L, idx);
   switch (ttypetag(o)) {
     case LUA_VLCF: return cast_voidp(cast_sizet(fvalue(o)));
-    case LUA_VUSERDATA: case LUA_VLIGHTUSERDATA:
+    case LUA_VUSERDATA:
+      return sealeduserdata(o) ? NULL : touserdata(o);
+    case LUA_VLIGHTUSERDATA:
       return touserdata(o);
     default: {
       if (iscollectable(o))
@@ -783,7 +835,7 @@ LUA_API int lua_getmetatable (lua_State *L, int objindex) {
       mt = hvalue(obj)->metatable;
       break;
     case LUA_TUSERDATA:
-      mt = uvalue(obj)->metatable;
+      mt = sealeduserdata(obj) ? NULL : uvalue(obj)->metatable;
       break;
     default:
       mt = G(L)->mt[ttype(obj)];
@@ -936,6 +988,11 @@ LUA_API int lua_setmetatable (lua_State *L, int objindex) {
   lua_lock(L);
   api_checknelems(L, 1);
   obj = index2value(L, objindex);
+  if (sealeduserdata(obj)) {
+    L->top.p--;
+    lua_unlock(L);
+    return 0;
+  }
   if (ttisnil(s2v(L->top.p - 1)))
     mt = NULL;
   else {

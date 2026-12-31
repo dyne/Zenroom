@@ -95,7 +95,7 @@ check-milagro: ## Run the native Milagro AES-CTR test in a dedicated build
 check-allocation-ownership: ## Check Lua and octet allocation ownership on Linux
 	$(MAKE) -f build/posix.mk check-allocation-ownership LINUX=1 LIBRARY=1
 
-check-keyring-pool: ## Check the per-VM keyring pool lifecycle on Linux
+check-keyring-pool: ## Check per-VM keyring pool lifecycle and layout on Linux
 	$(MAKE) -f build/posix.mk check-keyring-pool LINUX=1 LIBRARY=1
 
 wrap-js: # Generate the ./zenroom exec wrapper on node-wasm builds

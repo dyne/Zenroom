@@ -441,7 +441,8 @@ int main(int argc, char **argv) {
 	///////
 	// configuration from -c or default
 	if(conffile[0]!='\0') {
-		if(verbosity) fprintf(stderr, "configuration: %s\n",conffile);
+		if(verbosity && strnlen(conffile, (size_t)MAX_CONFIG + 1) <= MAX_CONFIG)
+			fprintf(stderr, "configuration: %s\n",conffile);
 	// load_file(conf, fopen(conffile, "r"));
 	} else
 		if(verbosity) fprintf(stderr, "using default configuration\n");

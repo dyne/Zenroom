@@ -95,7 +95,7 @@ ${milagro_core} ${milagro_header}: milagro
 endif
 
 ${ZEN_SOURCES} ${cli_sources}: ${milagro_header}
-zenroom lua-exec zencode-exec libzenroom.so libzenroom.dylib: ${milagro_core}
+zenroom lua-exec zencode-exec libzenroom.so libzenroom.dylib: ${milagro_core} ${luasrc}/liblua.a
 
 milagro_test_build ?= ${pwd}/lib/milagro-crypto-c/test/build
 .PHONY: check-milagro
@@ -116,12 +116,21 @@ check-allocation-ownership: deps ${ZEN_SOURCES} ${milagro_core}
 	"${memory_ownership_exe}" test/lua/sfpool_regression.lua
 
 keyring_pool_exe ?= ${pwd}/build/Zenroom-keyring-pool
+keyring_layout_exe ?= ${pwd}/build/Zenroom-keyring-layout
+keyring_layout_obj ?= ${pwd}/build/Zenroom-keyring-layout.o
 .PHONY: check-keyring-pool
-check-keyring-pool: deps ${ZEN_SOURCES} ${milagro_core}
+check-keyring-pool: deps ${ZEN_SOURCES} ${milagro_core} ${luasrc}/liblua.a
 	${zenroom_cc} ${cflags} -c test/api/keyring_pool.c -o test/api/keyring_pool.o
 	${cxx} ${cflags} ${ZEN_SOURCES} test/api/keyring_pool.o \
 		-o "${keyring_pool_exe}" ${ldflags} ${TARGET_LDADD} \
 		-Wl,--wrap=getrandom,--wrap=munmap
 	"${keyring_pool_exe}"
+	${zenroom_cc} ${cflags} -c test/api/keyring_layout.c -o "${keyring_layout_obj}"
+	${cc} ${cflags} "${keyring_layout_obj}" -o "${keyring_layout_exe}"
+	"${keyring_layout_exe}"
+	${zenroom_cc} ${cflags} -c test/api/keyring_guard.c -o build/Zenroom-keyring-guard.o
+	${cxx} ${cflags} $(filter-out src/zen_keyring_pool.o,${ZEN_SOURCES}) build/Zenroom-keyring-guard.o \
+		-o build/Zenroom-keyring-guard ${ldflags} ${TARGET_LDADD} -Wl,--wrap=write
+	build/Zenroom-keyring-guard
 
 include build/deps.mk
