@@ -179,7 +179,7 @@ int zen_require(lua_State *L) {
 	else if(strcasecmp(s, "ecdh")  ==0) {
 		luaL_requiref(L, s, luaopen_ecdh, 1); }
 	else if(strcasecmp(s, "aes")  ==0) {
-		luaL_requiref(L, s, luaopen_aes, 1); }
+		luaL_requiref(L, "aes", luaopen_aes, 1); }
 	else if(strcasecmp(s, "ecp")  ==0) {
 		luaL_requiref(L, s, luaopen_ecp, 1); }
 	else if(strcasecmp(s, "ecp2")  ==0) {

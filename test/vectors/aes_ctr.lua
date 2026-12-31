@@ -1,70 +1,80 @@
-print('AES-CTR vector tests (NIST)')
--- vectors from https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38a.pdf
+local ctr = AES.new('AES-CTR')
+local hex = O.from_hex
 
+local function check_vector(label, key_hex, counter_hex, plaintext_hex, ciphertext_hex)
+    local key, counter = hex(key_hex), hex(counter_hex)
+    local plaintext, ciphertext = hex(plaintext_hex), hex(ciphertext_hex)
+    local encrypted = ctr:encrypt(key, plaintext, counter)
+    assert(type(encrypted) == 'zenroom.octet' and #encrypted == #plaintext, label .. ' encrypt length')
+    assert(encrypted == ciphertext, label .. ' encrypt bytes')
+    assert(plaintext:hex() == plaintext_hex, label .. ' changed plaintext')
 
-print(' F.5.1 CTR-AES128.Encrypt')
-Key     = O.from_hex('2b7e151628aed2a6abf7158809cf4f3c')
-Counter = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff')
+    local decrypted = ctr:decrypt(key, ciphertext, counter)
+    assert(type(decrypted) == 'zenroom.octet' and #decrypted == #ciphertext, label .. ' decrypt length')
+    assert(decrypted == plaintext, label .. ' decrypt bytes')
+    assert(ciphertext:hex() == ciphertext_hex, label .. ' changed ciphertext')
+    assert(key:hex() == key_hex and counter:hex() == counter_hex, label .. ' changed key or counter')
+end
 
--- Block #1 
-Input      = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff')
-Output     = O.from_hex('ec8cdf7398607cb0f2d21675ea9ea1e4')
-Plaintext  = O.from_hex('6bc1bee22e409f96e93d7e117393172a')
-Ciphertext = O.from_hex('874d6191b620e3261bef6864990db6ce')
-assert( AES.ctr_encrypt(Key, Plaintext, Input) == Ciphertext, "Error in block #1" )
+-- NIST SP 800-38A, F.5.1–2 and F.5.5–6.
+local key128 = '2b7e151628aed2a6abf7158809cf4f3c'
+local key256 = '603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4'
+local initial_counter = 'f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff'
+local plaintext = '6bc1bee22e409f96e93d7e117393172a'
+    .. 'ae2d8a571e03ac9c9eb76fac45af8e51'
+    .. '30c81c46a35ce411e5fbc1191a0a52ef'
+    .. 'f69f2445df4f9b17ad2b417be66c3710'
+local ciphertext128 = '874d6191b620e3261bef6864990db6ce'
+    .. '9806f66b7970fdff8617187bb9fffdff'
+    .. '5ae4df3edbd5d35e5b4f09020db03eab'
+    .. '1e031dda2fbe03d1792170a0f3009cee'
+local ciphertext256 = '601ec313775789a5b7a7f504bbf3d228'
+    .. 'f443e3ca4d62b59aca84e990cacaf5c5'
+    .. '2b0930daa23de94ce87017ba2d84988d'
+    .. 'dfc9c58db67aada613c2dd08457941a6'
 
--- Block #2 
-Input      = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdff00')
-Output     = O.from_hex('362b7c3c6773516318a077d7fc5073ae')
-Plaintext  = O.from_hex('ae2d8a571e03ac9c9eb76fac45af8e51')
-Ciphertext = O.from_hex('9806f66b7970fdff8617187bb9fffdff')
-assert( AES.ctr_encrypt(Key, Plaintext, Input) == Ciphertext, "Error in block #2" )
+check_vector('CTR-AES128 whole message', key128, initial_counter, plaintext, ciphertext128)
+check_vector('CTR-AES256 whole message', key256, initial_counter, plaintext, ciphertext256)
+check_vector('CTR-AES128 block 1', key128, initial_counter, plaintext:sub(1, 32), ciphertext128:sub(1, 32))
+check_vector('CTR-AES128 block 2', key128, 'f0f1f2f3f4f5f6f7f8f9fafbfcfdff00',
+    plaintext:sub(33, 64), ciphertext128:sub(33, 64))
 
--- Block #3 
-Input      = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdff01')
-Output     = O.from_hex('6a2cc3787889374fbeb4c81b17ba6c44')
-Plaintext  = O.from_hex('30c81c46a35ce411e5fbc1191a0a52ef')
-Ciphertext = O.from_hex('5ae4df3edbd5d35e5b4f09020db03eab')
-assert( AES.ctr_encrypt(Key, Plaintext, Input) == Ciphertext, "Error in block #3" )
+-- The first 52 bytes of the NIST vector include three blocks and a partial block.
+local plaintext52 = '6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51'
+    .. '30c81c46a35ce411e5fbc1191a0a52eff69f2445'
+local ciphertext52 = '874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff'
+    .. '5ae4df3edbd5d35e5b4f09020db03eab1e031dda'
+check_vector('CTR-AES128 52 bytes', key128, initial_counter, plaintext52, ciphertext52)
 
--- Block #4 
-Input      = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdff02')
-Output     = O.from_hex('e89c399ff0f198c6d40a31db156cabfe')
-Plaintext  = O.from_hex('f69f2445df4f9b17ad2b417be66c3710')
-Ciphertext = O.from_hex('1e031dda2fbe03d1792170a0f3009cee')
-assert( AES.ctr_encrypt(Key, Plaintext, Input) == Ciphertext, "Error in block #4" )
+-- OpenSSL AES-128-CTR known answers with zero bytes and the final counter block.
+local zero_block = ('00'):rep(16)
+local final_counter = ('ff'):rep(16)
+check_vector('CTR-AES128 17 bytes with zeros', zero_block, zero_block,
+    '000102000405060008090a000c0d0e0000', '66e849d4eb8f2a3b8045f059c639252e58')
+check_vector('CTR-AES128 final counter block', zero_block, final_counter,
+    zero_block, '3f5b8cc9ea855a0afa7347d23e8d664e')
 
+local key, counter, message = hex(key128), hex(initial_counter), hex(plaintext52)
+assert(#message == 52)
+local function rejects(method, expected, k, input, start)
+    local ok, err, extra = pcall(method, ctr, k, input, start)
+    assert(not ok and type(err) == 'string' and err:find(expected, 1, true) and extra == nil)
+end
 
-Key     = O.from_hex('2b7e151628aed2a6abf7158809cf4f3c')
-Counter = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff')
+for _, direction in ipairs({ctr.encrypt, ctr.decrypt}) do
+    local empty = O.empty()
+    local empty_result = direction(ctr, key, empty, hex(final_counter))
+    assert(type(empty_result) == 'zenroom.octet' and #empty_result == 0 and #empty == 0)
 
-print(' F.5.2 CTR-AES128.Decrypt')
--- Block #1 
-Input      = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff')
-Output     = O.from_hex('ec8cdf7398607cb0f2d21675ea9ea1e4')
-Ciphertext = O.from_hex('874d6191b620e3261bef6864990db6ce')
-Plaintext  = O.from_hex('6bc1bee22e409f96e93d7e117393172a')
-assert( AES.ctr_encrypt(Key, Ciphertext, Input) == Plaintext, "Error in block #4" )
+    rejects(direction, 'key must be 16 or 32 bytes', hex(key128 .. ('00'):rep(8)), message, counter)
+    rejects(direction, 'counter must be 16 bytes', key, message, hex(initial_counter:sub(1, 30)))
+    rejects(direction, 'counter must be 16 bytes', key, message, hex(initial_counter .. '00'))
 
--- Block #2 
-Input      = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdff00')
-Output     = O.from_hex('362b7c3c6773516318a077d7fc5073ae')
-Ciphertext = O.from_hex('9806f66b7970fdff8617187bb9fffdff')
-Plaintext  = O.from_hex('ae2d8a571e03ac9c9eb76fac45af8e51')
-assert( AES.ctr_encrypt(Key, Ciphertext, Input) == Plaintext, "Error in block #4" )
+    local last = hex(final_counter)
+    rejects(direction, 'AES-CTR operation failed', key, message, last)
+    assert(last:hex() == final_counter and key:hex() == key128 and message:hex() == plaintext52)
+end
 
--- Block #3 
-Input      = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdff01')
-Output     = O.from_hex('6a2cc3787889374fbeb4c81b17ba6c44')
-Ciphertext = O.from_hex('5ae4df3edbd5d35e5b4f09020db03eab')
-Plaintext  = O.from_hex('30c81c46a35ce411e5fbc1191a0a52ef')
-assert( AES.ctr_encrypt(Key, Ciphertext, Input) == Plaintext, "Error in block #4" )
-
--- Block #4 
-Input      = O.from_hex('f0f1f2f3f4f5f6f7f8f9fafbfcfdff02')
-Output     = O.from_hex('e89c399ff0f198c6d40a31db156cabfe')
-Ciphertext = O.from_hex('1e031dda2fbe03d1792170a0f3009cee')
-Plaintext  = O.from_hex('f69f2445df4f9b17ad2b417be66c3710')
-assert( AES.ctr_encrypt(Key, Ciphertext, Input) == Plaintext, "Error in block #4" )
-
-print('OK')
+-- A descriptor stays reusable after both validation and backend rejection.
+check_vector('CTR-AES128 repeated 52 bytes', key128, initial_counter, plaintext52, ciphertext52)
+print('AES-CTR vectors passed')
