@@ -106,8 +106,8 @@ SPELL = require('spell')
 JSON = require('zenroom_json')
 CRYPTO = require('crypto_loader')
 
+AES = require('zenroom_aes')
 -- ECDH public keys cannot function as ECP because of IANA 7303
-AES = require('aes')
 ECP = require('zenroom_ecp')
 SECP = require('zenroom_secp')
 ECP2 = require('zenroom_ecp2')
