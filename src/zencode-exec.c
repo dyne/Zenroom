@@ -35,12 +35,15 @@
 
 #if defined(LUA_EXEC)
 #define CMDNAME "lua-exec"
+// Lua files can be larger than Zencode contracts, even before Base64 encoding.
+#define SCRIPT_BUFFER_SIZE MAX_FILE
 #else
 #define CMDNAME "zencode-exec"
+#define SCRIPT_BUFFER_SIZE MAX_ZENCODE
 #endif
 
 static char conf        [MAX_CONFIG];
-static char script_b64  [MAX_ZENCODE];
+static char script_b64  [SCRIPT_BUFFER_SIZE];
 static char keys_b64    [MAX_FILE];
 static char data_b64    [MAX_FILE];
 static char extra_b64   [MAX_FILE];
@@ -176,7 +179,7 @@ int main(int argc, char **argv) {
 	  return EXIT_FAILURE;
   }
 
-  char *script =  line_alloc(script_b64,  MAX_ZENCODE);
+  char *script =  line_alloc(script_b64,  sizeof(script_b64));
   char *keys =    line_alloc(keys_b64,    MAX_FILE);
   char *data =    line_alloc(data_b64,    MAX_FILE);
   char *extra =   line_alloc(extra_b64,   MAX_FILE);

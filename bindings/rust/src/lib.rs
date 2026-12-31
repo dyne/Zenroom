@@ -30,35 +30,15 @@ impl fmt::Display for ZenError {
     }
 }
 
-pub fn zencode_exec_extra(
-    script: &str,
-    conf: &str,
-    keys: &str,
-    data: &str,
-    extra: &str,
-    context: &str,
-) -> Result<ZenResult, ZenError> {
-    let mut zen_input: String = "".to_owned();
+fn execute(command: &str, conf: &str, fields: [&str; 5]) -> (bool, ZenResult) {
+    let mut zen_input = String::from(conf);
+    zen_input.push('\n');
+    for field in fields {
+        general_purpose::STANDARD.encode_string(field, &mut zen_input);
+        zen_input.push('\n');
+    }
 
-    zen_input.push_str(conf);
-    zen_input.push_str("\n");
-
-    zen_input.push_str(&general_purpose::STANDARD.encode(script));
-    zen_input.push_str("\n");
-
-    zen_input.push_str(&general_purpose::STANDARD.encode(&keys));
-    zen_input.push_str("\n");
-
-    zen_input.push_str(&general_purpose::STANDARD.encode(&data));
-    zen_input.push_str("\n");
-
-    zen_input.push_str(&general_purpose::STANDARD.encode(&extra));
-    zen_input.push_str("\n");
-
-    zen_input.push_str(&general_purpose::STANDARD.encode(&context));
-    zen_input.push_str("\n");
-
-    let mut child = Command::new("zencode-exec")
+    let mut child = Command::new(command)
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
@@ -73,10 +53,23 @@ pub fn zencode_exec_extra(
     });
 
     let output = child.wait_with_output().expect("Failed to read stdout");
-    Ok(ZenResult {
+    let result = ZenResult {
         output: String::from_utf8_lossy(&output.stdout).to_string(),
         logs: String::from_utf8_lossy(&output.stderr).to_string(),
-    })
+    };
+    (output.status.success(), result)
+}
+
+pub fn zencode_exec_extra(
+    script: &str,
+    conf: &str,
+    keys: &str,
+    data: &str,
+    extra: &str,
+    context: &str,
+) -> Result<ZenResult, ZenError> {
+    let (_, result) = execute("zencode-exec", conf, [script, keys, data, extra, context]);
+    Ok(result)
 }
 
 pub fn zencode_exec(
@@ -88,19 +81,37 @@ pub fn zencode_exec(
     zencode_exec_extra(script, conf, keys, data, "", "")
 }
 
-/*pub fn zenroom_exec(
-    script: impl AsRef<str>,
-    conf: impl AsRef<str>,
-    keys: impl AsRef<str>,
-    data: impl AsRef<str>,
+/// Run a Lua script through lua-exec and report VM failures with their diagnostics.
+pub fn zenroom_exec(
+    script: &str,
+    conf: &str,
+    keys: &str,
+    data: &str,
 ) -> Result<ZenResult, ZenError> {
-    exec_f(c::zenroom_exec_tobuf, script, conf, keys, data)
-}*/
+    let (success, result) = execute("lua-exec", conf, [script, keys, data, "", ""]);
+    if success {
+        Ok(result)
+    } else {
+        Err(ZenError::Execution(result))
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use crate::*;
     use serde_json::Value;
+
+    #[test]
+    fn lua_exec_preserves_output_and_reports_errors() {
+        let script = format!("-- {}\nprint('first')\nprint('second')", "x".repeat(16_384));
+        let result = zenroom_exec(&script, "", "", "").unwrap();
+        assert_eq!(result.output, "first\nsecond\n");
+
+        match zenroom_exec("error('intentional failure')", "", "", "") {
+            Err(ZenError::Execution(result)) => assert!(result.logs.contains("intentional failure")),
+            other => panic!("expected Lua execution failure, got {:?}", other),
+        }
+    }
 
     const SAMPLE_SCRIPT: &str = r#"
     Scenario 'ecdh': Create the keypair
