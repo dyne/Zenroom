@@ -13,6 +13,11 @@ assert(AES == require('aes'))
 assert(AES == require('AES'))
 assert(AES == require('zenroom_aes'))
 
+local retired = {'ctr_encrypt', 'ctr_decrypt', 'gcm_encrypt', 'gcm_decrypt'}
+for _, name in ipairs(retired) do
+    assert(AES[name] == nil, 'Retired AES function is available: ' .. name)
+end
+
 local ctr = AES.new('AES-CTR')
 local gcm = AES.new('aes-gcm')
 local ctr_lower = AES.new('aes-ctr')
@@ -24,6 +29,9 @@ for _, descriptor in ipairs({ctr, gcm, ctr_lower, gcm_upper}) do
     assert(type(descriptor) == 'zenroom.aes')
     assert(type(descriptor.encrypt) == 'function')
     assert(type(descriptor.decrypt) == 'function')
+    for _, name in ipairs(retired) do
+        assert(descriptor[name] == nil, 'Retired AES method is available: ' .. name)
+    end
     assert(descriptor.mode == nil)
     assert(descriptor.__index == nil and not getmetatable(descriptor))
     assert(not pcall(function() descriptor.mode = 'AES-GCM' end))

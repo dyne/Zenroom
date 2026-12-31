@@ -36,6 +36,16 @@ assert(a:__concat(FS.fiat_shamir(transcript_1,15,b)):eq(FS.fiat_shamir(transcrip
 assert(FS.fiat_shamir(transcript_1,20,0):sub(6,15):eq(FS.fiat_shamir(transcript_1,10,b)), "FS.fiat_shmair():error in the generation of the script")
 print("OK: generation of stream")
 
+-- Split the existing reference stream across two blocks at the byte-16 boundary.
+local crossing, finish = FS.fiat_shamir(transcript_1, 6, 14)
+assert(crossing:hex() == '05b447ba00dc' and finish == 20)
+local before, boundary = FS.fiat_shamir(transcript_1, 2, 14)
+assert(before:hex() == '05b4' and boundary == 16)
+local after, next_index = FS.fiat_shamir(transcript_1, 4, boundary)
+assert(after:hex() == '47ba00dc' and next_index == finish)
+assert(before .. after == crossing)
+print("OK: transcript block boundary")
+
 local m = big.from_decimal("1000000000")
 local result_2 = FS.generate_nat(m,transcript_1,0)
 assert(result_2:decimal() == "190593325", "FS.generate_nat() doesn't return the expected random number")

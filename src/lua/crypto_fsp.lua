@@ -30,8 +30,23 @@ T.PROB = 4 -- probhash bytes for MAC
 
 T.HASH = HASH.new('sha256') -- do not change
 
--- TODO: check IV length
--- find minimum length of k
+local ctr = AES.new('AES-CTR')
+local block_bytes = 16
+
+local function transform(hash, operation, key, input, nonce)
+    local aes_key = hash:process(key)
+    local counter = hash:process(nonce):chop(block_bytes)
+    if type(input) ~= 'zenroom.octet' then
+        input = OCTET.new(input)
+    end
+
+    -- FSP's wire format transforms only the first block and preserves the tail.
+    if #input > block_bytes then
+        local first, tail = input:chop(block_bytes)
+        return operation(ctr, aes_key, first, counter) .. tail
+    end
+    return operation(ctr, aes_key, input, counter)
+end
 
 -- probabilistic hash function returning only N bytes
 function T:probhash(fobj)
@@ -39,20 +54,12 @@ function T:probhash(fobj)
 end
 
 function T:encrypt(key, message, nonce)
-   if not nonce then error("FSP encrypt missing nonce",2) end
-    return AES.ctr_encrypt(
-        self.HASH:process(key),
-        message,
-        self.HASH:process(nonce)
-    )
+    if not nonce then error("FSP encrypt missing nonce", 2) end
+    return transform(self.HASH, ctr.encrypt, key, message, nonce)
 end
 function T:decrypt(key, cipher, nonce)
-   if not nonce then error("FSP decrypt missing nonce",2) end
-    return AES.ctr_encrypt(
-        self.HASH:process(key),
-        cipher,
-        self.HASH:process(nonce)
-    )
+    if not nonce then error("FSP decrypt missing nonce", 2) end
+    return transform(self.HASH, ctr.decrypt, key, cipher, nonce)
 end
 
 -- generate a nonce with default format

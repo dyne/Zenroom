@@ -19,13 +19,10 @@
  */
 
 #include <stdbool.h>
+#include <string.h>
 #include <strings.h>
 
-#include <ecdh_support.h>
-
-#include <zen_error.h>
 #include <zen_octet.h>
-#include <randombytes.h>
 #include <lua_functions.h>
 
 #include <zenroom.h>
@@ -41,137 +38,6 @@
 //  @author Denis "Jaromil" Roio
 //  @license AGPLv3
 //  @copyright Dyne.org foundation 2017-2020
-
-// from milagro's pbc_support.h
-extern void AES_GCM_ENCRYPT(octet *K, octet *IV, octet *H, octet *P, octet *C, octet *T);
-extern void AES_GCM_DECRYPT(octet *K, octet *IV, octet *H, octet *C, octet *P, octet *T);
-
-/*
-   Encrypt plaintext with AES-GCM and return the ciphertext and
-   authentication tag covering the ciphertext and additional data.
-
-   @param key AES key octet (must be 16, 24 or 32 bytes long)
-   @param message input text in an octet
-   @param iv initialization vector. If the key is reused several times,
-          this param should be random, so the iv/key is different every time.
-          Follow RFC5116, section 3.1 for recommendations
-   @param header additional authenticated data
-   @function gcm_encrypt(key, message, iv, h)
-   @treturn[1] octet containing the output ciphertext
-   @treturn[1] octet containing the 16-byte authentication tag
-*/
-static int gcm_encrypt(lua_State *L) {
-	BEGIN();
-	char *failed_msg = NULL;
-	octet *k = NULL, *in = NULL, *iv = NULL, *h = NULL;
-	k =  (octet *)o_arg(L, 1); SAFE_GOTO(k, "Could not allocate aes key");
-	// AES key size nk can be 16, 24 or 32 bytes
-	SAFE_GOTO(k->len == 16 || k->len == 24 || k->len == 32, "Invalid argument, AES-GCM key must be 16, 24 or 32 bytes");
-	in = (octet *)o_arg(L, 2); SAFE_GOTO(in, "Could not allocate message text");
-	iv = (octet *)o_arg(L, 3); SAFE_GOTO(iv, "Could not allocate iv");
-	SAFE_GOTO(iv->len >= 12, "Invalid argument, IV must be at least 12 bytes");
-	h =  (octet *)o_arg(L, 4); SAFE_GOTO(h, "Could not allocate header");
-	// output is padded to next word
-	octet *out = o_new(L, in->len+16); SAFE_GOTO(out, "Could not create output");
-	octet *t = o_new(L, 16); SAFE_GOTO(t, "Could not create tag");
-	AES_GCM_ENCRYPT(k, iv, h, in, out, t);
-end:
-	o_free(L, h);
-	o_free(L, iv);
-	o_free(L, in);
-	o_free(L, k);
-	if(failed_msg) {
-		THROW(failed_msg);
-		lua_pushnil(L);
-	}
-	END(2);
-}
-
-/*
-   Use an AES-GCM object for authenticated decryption.
-
-   @param key AES key octet
-   @param ciphertext input ciphertext octet
-   @param iv initialization vector
-   @param header the additional data
-   @treturn[1] octet containing the output plaintext
-   @treturn[1] octet containing the computed authentication tag
-   @function gcm_decrypt(key, ciphertext, iv, h)
-*/
-
-static int gcm_decrypt(lua_State *L) {
-	BEGIN();
-	char *failed_msg = NULL;
-	octet *k = NULL, *in = NULL, *iv = NULL, *h = NULL;
-	k = (octet *)o_arg(L, 1); SAFE_GOTO(k, "Could not allocate aes key");
-	SAFE_GOTO(k->len == 16 || k->len == 24 || k->len == 32, "Invalid argument, AES-GCM key must be 16, 24 or 32 bytes");
-	in = (octet *)o_arg(L, 2); SAFE_GOTO(in, "Could not allocate message text");
-	iv = (octet *)o_arg(L, 3); SAFE_GOTO(iv, "Could not allocate iv");
-	SAFE_GOTO(iv->len >= 12, "Invalid argument, IV must be at least 12 bytes");
-	h = (octet *)o_arg(L, 4); SAFE_GOTO(h, "Could not allocate header");
-	// output is padded to next word
-	octet *out = o_new(L, in->len+16); SAFE_GOTO(out, "Could not create output");
-	octet *t = o_new(L, 16); SAFE_GOTO(t, "Could not create tag");
-	AES_GCM_DECRYPT(k, iv, h, in, out, t);
-end:
-	o_free(L, h);
-	o_free(L, iv);
-	o_free(L, in);
-	o_free(L, k);
-	if(failed_msg) {
-		THROW(failed_msg);
-		lua_pushnil(L);
-	}
-	END(2);
-}
-
-static int ctr_encrypt(lua_State *L) {
-	BEGIN();
-	char *failed_msg = NULL;
-	octet *k = NULL, *in = NULL, *iv = NULL;
-	amcl_aes a;
-	k = (octet *)o_arg(L, 1); SAFE_GOTO(k, "Could not allocate aes key");
-	SAFE_GOTO(k->len == 16 || k->len == 32, "Invalid argument, AES-CTR key must be 16 or 32 bytes");
-	in = (octet *)o_arg(L, 2); SAFE_GOTO(in, "Could not allocate message text");
-	iv = (octet *)o_arg(L, 3); SAFE_GOTO(iv, "Could not allocate iv");
-	SAFE_GOTO(iv->len >= 12, "Invalid argument, IV must be at least 12 bytes");
-	AES_init(&a, CTR16, k->len, k->val, iv->val);
-	octet *out = o_dup(L, in); SAFE_GOTO(out, "Could not create output");
-	AMCL_(AES_encrypt)(&a, out->val);
-	AES_end(&a);
-end:
-	o_free(L, iv);
-	o_free(L, in);
-	o_free(L, k);
-	if(failed_msg) {
-		THROW(failed_msg);
-	}
-	END(1);
-}
-
-static int ctr_decrypt(lua_State *L) {
-	BEGIN();
-	char *failed_msg = NULL;
-	octet *k = NULL, *in = NULL, *iv = NULL;
-	amcl_aes a;
-	k = (octet *)o_arg(L, 1); SAFE_GOTO(k, "Could not allocate aes key");
-	SAFE_GOTO(k->len == 16 || k->len == 32, "Invalid argument, AES-CTR key must be 16 or 32 bytes");
-	in = (octet *)o_arg(L, 2); SAFE_GOTO(in, "Could not allocate message text");
-	iv = (octet *)o_arg(L, 3); SAFE_GOTO(iv, "Could not allocate iv");
-	SAFE_GOTO(iv->len >= 12, "Invalid argument, IV must be at least 12 bytes");
-	AES_init(&a, CTR16, k->len, k->val, iv->val);
-	octet *out = o_dup(L, in); SAFE_GOTO(out, "Could not create output");
-	AMCL_(AES_decrypt)(&a, out->val);
-	AES_end(&a);
-end:
-	o_free(L, iv);
-	o_free(L, in);
-	o_free(L, k);
-	if(failed_msg) {
-		THROW(failed_msg);
-	}
-	END(1);
-}
 
 #define AES_METATABLE "zenroom.aes"
 
@@ -353,10 +219,6 @@ static int aes_decrypt(lua_State *L) {
 int luaopen_aes(lua_State *L) {
 	const struct luaL_Reg aes_class[] = {
 		{"new", aes_new},
-		{"gcm_encrypt", gcm_encrypt},
-		{"gcm_decrypt", gcm_decrypt},
-		{"ctr_encrypt", ctr_encrypt},
-		{"ctr_decrypt", ctr_decrypt},
 		{NULL, NULL}
 	};
 	const struct luaL_Reg aes_methods[] = {
