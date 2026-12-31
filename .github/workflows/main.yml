@@ -147,7 +147,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x86_64, arm_64, arm_hf]
-    runs-on: ubuntu-latest
+    # Cross-compile libzenroom.so against the glibc used by test-musl-arm_64.
+    runs-on: ${{ matrix.arch == 'arm_64' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'SKIP_MUSL') && github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
