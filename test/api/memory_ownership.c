@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include <zen_octet.h>
+#include <zen_keyring_ingress.h>
 #include <zenroom.h>
 
 void *__real_malloc(size_t size);
@@ -36,6 +37,18 @@ static unsigned int resized;
 static unsigned int states_created;
 static size_t expect_heap_size;
 static int reject_encoding;
+static size_t ingress_buffer_size;
+static bool trace_ingress;
+static const char decoded_marker[] = "SYNTHETIC_L6_INGRESS_BYTES";
+static const char encoded_marker[] = "U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=";
+
+static void check_ingress_allocation(const void *ptr, size_t size) {
+	const unsigned char *bytes = ptr;
+	for(size_t i = 0; i + sizeof(decoded_marker) - 1 <= size; i++)
+		assert(memcmp(bytes + i, decoded_marker, sizeof(decoded_marker) - 1));
+	for(size_t i = 0; i + sizeof(encoded_marker) - 1 <= size; i++)
+		assert(memcmp(bytes + i, encoded_marker, sizeof(encoded_marker) - 1));
+}
 
 static size_t find_allocation(const void *ptr) {
 	for(size_t i = 0; i < live; i++)
@@ -64,11 +77,16 @@ void *__wrap_malloc(size_t size) {
 	}
 	void *ptr = __real_malloc(size);
 	record_allocation(ptr, size);
+	if(trace_ingress && ptr && size == ingress_buffer_size) {
+		ingress_buffer_size = 0;
+		fail_after = requests + 1;
+	}
 	return ptr;
 }
 
 void *__wrap_realloc(void *ptr, size_t size) {
 	size_t i = find_allocation(ptr);
+	if(trace_ingress && i < live) check_ingress_allocation(ptr, allocations[i].size);
 	if(fail_realloc && allocator_owner && ptr) {
 		fail_realloc = 0;
 		errno = ENOMEM;
@@ -91,6 +109,7 @@ void __wrap_free(void *ptr) {
 	if(i < live) {
 		struct allocation entry = allocations[i];
 		assert(entry.owner == allocator_owner);
+		if(trace_ingress) check_ingress_allocation(ptr, entry.size);
 		if(entry.wipe) {
 			const unsigned char *p = ptr;
 			for(size_t n = 0; n < entry.wipe; n++)
@@ -262,6 +281,124 @@ static void run_fixture(zenroom_t *Z, const char *path) {
 	observe_heap = 0;
 }
 
+static void check_keyring_ingress_allocation(void) {
+	zenroom_t *Z = zen_init("verbose=0", NULL, NULL);
+	assert(Z);
+	static const char raw[] =
+		"{\"separate label\":{\"fsp\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"},\"message\":\"public text\"}";
+	const struct zen_keyring_request_inputs input = {
+		.raw = {[ZEN_INPUT_DATA] = raw}
+	};
+	const char *script = "Given I have a 'keyring' named 'separate label'\n"
+		"Given I have a 'string' named 'message'\nThen print the 'message'";
+	observe_heap = 1;
+	trace_ingress = true;
+	assert(zen_exec_zencode_ingress(Z, script, &input) == SUCCESS);
+	for(size_t i = 0; i < live; i++) check_ingress_allocation(allocations[i].ptr, allocations[i].size);
+	ingress_buffer_size = (sizeof(raw) - 1) * 2 + 1;
+	rejected = 0;
+	assert(zen_exec_zencode_ingress(Z, script, &input) != SUCCESS);
+	assert(!ingress_buffer_size && rejected && fail_after);
+	fail_after = 0;
+	for(size_t i = 0; i < live; i++) check_ingress_allocation(allocations[i].ptr, allocations[i].size);
+	static const char collection[] =
+		"{\"separate label\":[{\"fsp\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"}]}";
+	static const char dictionary[] =
+		"{\"separate label\":{\"first\":{\"fsp\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"}}}";
+	const struct {
+		const char *script, *buffer;
+	} rejected_selectors[] = {
+		{"Given I am 'Alice'\nAnd I have a 'fixture alias array' named 'separate label'", collection},
+		{"Given my name is in 'fixture alias dictionary' named 'separate label'", dictionary},
+		{"Given my name is in 'fixture alias' named 'separate label'", raw},
+	};
+	for(size_t n = 0; n < sizeof(rejected_selectors) / sizeof(*rejected_selectors); n++) {
+		const struct zen_keyring_request_inputs rejected_input = {
+			.raw = {[ZEN_INPUT_DATA] = rejected_selectors[n].buffer},
+			.prelude = "ZEN.schemas.fixture_alias = ZEN.schemas.keyring"
+		};
+		assert(zen_exec_zencode_ingress(Z, rejected_selectors[n].script, &rejected_input) != SUCCESS);
+		for(size_t i = 0; i < live; i++) check_ingress_allocation(allocations[i].ptr, allocations[i].size);
+	}
+	static const char nested[] =
+		"{\"holder\":[{\"separate label\":{\"fsp\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"}}]}";
+	const struct zen_keyring_request_inputs array_input = {.raw = {[ZEN_INPUT_DATA] = nested}};
+	assert(zen_exec_zencode_ingress(Z, "Given I have a 'keyring' in path 'holder.01.separate label'", &array_input)
+	       == SUCCESS);
+	for(size_t i = 0; i < live; i++) check_ingress_allocation(allocations[i].ptr, allocations[i].size);
+	/* A fresh request on the same VM must not inherit the failed import. */
+	assert(zen_exec_zencode_ingress(Z, script, &input) == SUCCESS);
+	static const char export_raw[] =
+		"{\"keyring\":{\"fsp\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"}}";
+	char receiving_host[128];
+	const struct zen_keyring_request_inputs export_input = {
+		.raw = {[ZEN_INPUT_DATA] = export_raw}, .egress = {.allow = true}
+	};
+	Z->stdout_buf = receiving_host;
+	Z->stdout_len = sizeof(receiving_host);
+	Z->stdout_pos = 0;
+	assert(zen_exec_zencode_ingress(Z, "Given I have a 'keyring'\nThen print keyring", &export_input)
+	       == SUCCESS);
+	assert(strstr(receiving_host, encoded_marker) && !strstr(receiving_host, decoded_marker));
+	for(size_t i = 0; i < live; i++) check_ingress_allocation(allocations[i].ptr, allocations[i].size);
+	static const char alias_actor_raw[] =
+		"{\"separate label\":{\"fsp\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"}}";
+	static const char wrapped_actor_raw[] =
+		"{\"holder\":[{\"separate label\":{\"fsp\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"}}]}";
+	const struct {
+		const char *script, *buffer, *extra;
+		bool allow_export;
+	} protected_selectors[] = {
+		{"Given I have a 'keyring'\nAnd my name is in 'string' named 'fsp' in 'keyring'\nThen print my keyring",
+		 export_raw, NULL, false},
+		{"Given I have a 'fixture alias' named 'separate label'\n"
+		 "And my name is in 'string' named 'fsp' in 'separate label'\nThen print my 'keyring'",
+		 alias_actor_raw, NULL, true},
+		{"Given I have a 'fixture alias' named 'separate label' in 'holder'\n"
+		 "And my name is in 'string' named 'separate label' in 'holder'\nThen print my keyring",
+		 wrapped_actor_raw, NULL, false},
+		{"Given I have a 'fixture alias' named 'separate label'\n"
+		 "And my name is in 'string' named 'fsp' in 'separate label'\nAnd I have my 'keyring'\nThen print my keyring",
+		 alias_actor_raw,
+		 "{\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\":{\"keyring\":{\"fsp\":\"QUJD\"}}}", true},
+		{"Given I have a 'keyring' named by 'keyring'\nThen print keyring",
+		 "{\"keyring\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"}",
+		 "{\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\":{\"fsp\":\"QUJD\"}}", false},
+	};
+	static const char public_actor_raw[] =
+		"{\"selector\":{\"actor field\":\"Alice Person\"},"
+		"\"Alice Person\":{\"keyring\":{\"fsp\":\"U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=\"}}}";
+	const struct zen_keyring_request_inputs public_actor = {
+		.raw = {[ZEN_INPUT_DATA] = public_actor_raw}, .egress = {.allow = true}
+	};
+	const char *public_script = "Given my name is in 'string' named 'actor field' in 'selector'\n"
+		"And I have my 'keyring'\nThen print my 'keyring'";
+	for(size_t n = 0; n < sizeof(protected_selectors) / sizeof(*protected_selectors); n++) {
+		const struct zen_keyring_request_inputs request = {
+			.raw = {[ZEN_INPUT_DATA] = protected_selectors[n].buffer,
+			        [ZEN_INPUT_KEYS] = protected_selectors[n].extra},
+			.prelude = "ZEN.schemas.fixture_alias = ZEN.schemas.keyring",
+			.egress = {.allow = protected_selectors[n].allow_export}
+		};
+		memset(receiving_host, 0, sizeof(receiving_host));
+		Z->stdout_pos = 0;
+		assert(zen_exec_zencode_ingress(Z, protected_selectors[n].script, &request) != SUCCESS);
+		assert(!Z->stdout_pos && !receiving_host[0]);
+		for(size_t i = 0; i < live; i++) check_ingress_allocation(allocations[i].ptr, allocations[i].size);
+		assert(zen_exec_zencode_ingress(Z, public_script, &public_actor) == SUCCESS);
+		assert(strstr(receiving_host, "Alice_Person") && strstr(receiving_host, encoded_marker));
+	}
+	puts("allocation ownership: protected actor, owner and name selectors rejected without output and VM reuse passed");
+	Z->stdout_buf = NULL;
+	Z->stdout_len = Z->stdout_pos = 0;
+	zen_teardown(Z);
+	assert(!live);
+	trace_ingress = false;
+	observe_heap = 0;
+	puts("allocation ownership: guarded ingress kept wire and decoded markers out of ordinary allocations");
+	puts("allocation ownership: guarded egress wrote encoded bytes only to the caller's final destination");
+}
+
 int main(int argc, char **argv) {
 	assert(argc == 2);
 	const char *conf = "memblocknum=1,memblocksize=64,verbose=0";
@@ -309,6 +446,7 @@ int main(int argc, char **argv) {
 	zen_teardown(second);
 	zen_teardown(first);
 	assert(releases == before + 2 && !live);
+	check_keyring_ingress_allocation();
 	puts("allocation ownership: startup, grow, shrink, failure, GC, reuse and close passed");
 	return 0;
 }

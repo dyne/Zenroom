@@ -2,8 +2,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <lauxlib.h>
+#include <limits.h>
 #include <zen_error.h>
 #include <zen_keyring_guard.h>
+#include <zen_keyring_egress.h>
 
 static bool owns_state(const zenroom_t *Z, lua_State *L) {
 	return Z && L && lua_mainthread(L) == Z->lua;
@@ -14,11 +16,27 @@ static int zencode_step(lua_State *L, enum zen_keyring_boundary boundary) {
 	if(!owns_state(Z, L) || !zen_keyring_enter(Z, boundary))
 		return luaL_error(L, "keyring is unavailable for nested Zencode execution");
 	int argc = lua_gettop(L);
+	bool guarded = boundary == ZEN_KEYRING_RUN && argc == 2 && lua_istable(L, 2);
 	lua_pushvalue(L, lua_upvalueindex(1));
 	lua_insert(L, 1);
-	int status = lua_pcall(L, argc, LUA_MULTRET, 0);
-	zen_keyring_leave(Z, boundary, status == LUA_OK);
+	int status = guarded ? zen_guarded_pcall(L, argc, LUA_MULTRET) : lua_pcall(L, argc, LUA_MULTRET, 0);
+	enum zen_keyring_result output = ZEN_KEYRING_OK;
+	if(status == LUA_OK && guarded && lua_gettop(L)) {
+		lua_Integer operation = lua_tointeger(L, 1);
+		size_t length;
+		const char *json = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &length) : NULL;
+		if(lua_gettop(L) != 3 || !lua_isinteger(L, 1) || operation <= 0 ||
+		   (lua_Unsigned)operation > UINT_MAX || !json || !lua_isboolean(L, 3)) {
+			output = ZEN_KEYRING_DENIED;
+		} else {
+			output = zen_keyring_send_output(Z, (unsigned int)operation, json, length,
+							 lua_toboolean(L, 3));
+		}
+		lua_settop(L, 0);
+	}
+	zen_keyring_leave(Z, boundary, status == LUA_OK && output == ZEN_KEYRING_OK);
 	if(status != LUA_OK) return lua_error(L);
+	if(output != ZEN_KEYRING_OK) return luaL_error(L, "Guarded keyring export failed (%d)", output);
 	return lua_gettop(L);
 }
 

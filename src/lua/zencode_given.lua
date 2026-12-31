@@ -276,7 +276,7 @@ end
 
 Given("nothing",function()
       zencode_assert(
-         (next(IN) == nil),
+         (next(IN) == nil and not ZEN.input_has_keyring),
          'Undesired data passed as input'
       )
 end)

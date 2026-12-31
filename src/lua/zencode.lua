@@ -218,6 +218,7 @@ function ZEN:begin(new_heap)
 			 {
 				id = ctx.Z.id, -- ordered number
 				args = args, -- array of vars
+				pattern = tt,
 				source = sentence, -- source text
 				section = current,
 				from = from,
@@ -735,9 +736,95 @@ local function AST_iterator()
 	end
 end
 
+local guarded_given <const> = {
+   ["''"] = 'bare',
+   ["'' is valid"] = 'bare',
+   ["'' in ''"] = 'section',
+   ["'' from ''"] = 'section',
+   ["'' named ''"] = 'named',
+   ["'' named by ''"] = 'by_name',
+   ["'' named '' in ''"] = 'named_in',
+   ["'' named by '' in ''"] = 'by_name_in',
+   ["'' in path ''"] = 'path',
+   ["my ''"] = 'my',
+   ["my '' is valid"] = 'my',
+   ["my '' named ''"] = 'my_named',
+   ["my '' named by ''"] = 'my_by_name',
+}
 
-function ZEN:run()
+-- This pass reads only the parsed Given contract. The native input scanner
+-- resolves selectors that refer to names supplied by the caller.
+function ZEN:keyring_input_plan()
+   local routes, steps = {}, {}
+   local actor, actor_from, actor_scope, actor_schema
+   local keyring_schema <const> = self.schemas.keyring
+   for _, statement in ipairs(AST) do
+      if statement.section == 'given' then
+         local args, pattern = statement.args, statement.pattern
+         local schema = args[1]
+         local direct = self.schemas[schema]
+         local is_keyring = schema == 'keyring' or (keyring_schema and direct == keyring_schema)
+         local collection = keyring_schema and schema and not direct
+            and self:input_collection_schema(schema) == keyring_schema
+         if pattern == "am ''" then
+            actor, actor_from, actor_scope, actor_schema = args[1], nil, nil, nil
+         elseif pattern == "my name is in '' named ''" or pattern == "my name is in '' named '' in ''" then
+            assert(not is_keyring and not collection, 'Unsupported guarded keyring actor selector')
+            actor, actor_schema, actor_from, actor_scope = nil, args[1], args[2], args[3]
+         elseif is_keyring then
+            local kind = guarded_given[pattern]
+            assert(kind, 'Unsupported guarded keyring selector')
+            local route
+            if kind == 'bare' then
+               route = {args[1]}
+            elseif kind == 'section' then
+               route = {args[2], args[1], pickin = true}
+            elseif kind == 'named' then
+               route = {args[2]}
+            elseif kind == 'by_name' then
+               route = {'', name_from = args[2]}
+            elseif kind == 'named_in' then
+               route = {args[3], args[2], pickin = true}
+            elseif kind == 'by_name_in' then
+               route = {args[3], '', name_from = args[2], pickin = true}
+            elseif kind == 'path' then
+               route = strtok(args[2], CONF.path.separator)
+            else
+               assert(actor or actor_from, 'No identity specified for guarded keyring')
+               assert(not actor_from or actor_schema == 'string',
+                      'Unsupported encoding for guarded keyring owner')
+               local name_from, name = nil, args[1]
+               if kind == 'my_named' then name = args[2] end
+               if kind == 'my_by_name' then name_from, name = args[2], '' end
+               route = {actor or '', name, name_from = name_from, owner_from = actor_from,
+                        owner_scope = actor_scope, pickin = true}
+            end
+            assert(#route > 0, 'Empty guarded keyring path')
+            route.validate_only = pattern == "'' is valid" or pattern == "my '' is valid"
+            route.grouped = pattern == "'' from ''"
+            table.insert(routes, route)
+            steps[statement.id] = #routes
+         elseif collection then
+            error('Unsupported guarded keyring collection')
+         end
+      end
+   end
+   return routes, steps, {
+      literal = actor,
+      source = actor_schema == 'string' and actor_from or nil,
+      scope = actor_scope,
+      specified = actor ~= nil or actor_from ~= nil
+   }
+end
+
+
+function ZEN:run(filtered_input)
    self:crumb()
+   self.input_has_keyring = filtered_input and filtered_input.redacted or nil
+   local guarded_steps = filtered_input and filtered_input.steps
+   local guarded_present = filtered_input and filtered_input.present
+   local export_steps = filtered_input and filtered_input.exports
+   local selected_exports = 0
    local max_statements = tonumber(CONF.parser.max_statements) or 1000000
    local executed_statements = 0
    local runtime_trace = function(x)
@@ -755,35 +842,26 @@ function ZEN:run()
 	  )
    end
    -- HEAP setup
-   local tmp
-   if EXTRA then
-	  tmp  = CONF.input.format.fun(EXTRA) or {}
-	  for k, v in pairs(tmp) do
-		 IN[k] = v
-	  end
-	  EXTRA = nil
-   end
-   if DATA then
-	  tmp  = CONF.input.format.fun(DATA) or {}
-	  for k, v in pairs(tmp) do
-		 if IN[k] then
+   -- The native ingress passes only documents with guarded values removed.
+   -- In this mode a prelude's globals cannot replace the caller's inputs.
+   local function merge(raw, check_collision)
+	  for k, v in pairs(CONF.input.format.fun(raw) or {}) do
+		 if check_collision and IN[k] then
 			error("Object name collision in input: "..k)
 		 end
 		 IN[k] = v
 	  end
-	  DATA = nil
    end
-   if KEYS then
-	  tmp  = CONF.input.format.fun(KEYS) or {}
-	  for k, v in pairs(tmp) do
-		 if IN[k] then
-			error("Object name collision in input: "..k)
-		 end
-		 IN[k] = v
+   if filtered_input then
+	  for origin = 1, 3 do
+		 if filtered_input[origin] then merge(filtered_input[origin], origin ~= 1) end
 	  end
-	  KEYS = nil
+   else
+	  if EXTRA then merge(EXTRA, false) EXTRA = nil end
+	  if DATA then merge(DATA, true) DATA = nil end
+	  if KEYS then merge(KEYS, true) KEYS = nil end
    end
-   tmp = nil
+   filtered_input = nil
    gc()
 
    -- convert all spaces in keys to underscore
@@ -812,7 +890,18 @@ function ZEN:run()
 			self.OK = true
 		exitcode(0)
 		runtime_trace(x)
-		local ok, err <const> = pcall(x.hook, table.unpack(x.args))
+		local ok, err
+		local guarded_route = guarded_steps and guarded_steps[x.id]
+		local export_operation = export_steps and export_steps[x]
+		if guarded_route then
+			ok = not CONF.missing.fatal or (guarded_present & (1 << (guarded_route - 1))) ~= 0
+			err = 'Guarded keyring input is missing'
+		elseif export_operation then
+			selected_exports = selected_exports | export_operation
+			ok = true
+		else
+			ok, err = pcall(x.hook, table.unpack(x.args))
+		end
 		if not ok or not self.OK then
 			local msg <const> = protected_error(err, x.source)
 			runtime_error(x, msg)
@@ -825,6 +914,10 @@ function ZEN:run()
 	end
    -- PRINT output
    self:ftrace('--- Zencode execution completed')
+   if selected_exports ~= 0 then
+	  assert(type(OUT) == 'table', 'Guarded keyring export needs a JSON object')
+	  return selected_exports, JSON.encode(OUT), not not CONF.output.sorting
+   end
    if CONF.exec.scope == 'full' then
 	  if type(OUT) == 'table' then
 		 self:ftrace('<<< Encoding { OUT } to JSON ')

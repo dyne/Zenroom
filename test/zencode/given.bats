@@ -198,17 +198,15 @@ EOF
 # diverso da Given I have a 'keypair' inside 'Bobbino'
 # also same statements with valid
 # also from (maybe move to scenario ecdh)
-@test "Given I have a valid '' from ''" {
-    skip "TODO: look at keyring print"
+@test "Given I have a valid keyring from an actor, print all data excludes it" {
     cat <<EOF | zexe have_valid.zen have_my.data
 rule check version 1.0.0
 scenario 'ecdh'
 	 Given I have a valid 'keyring' from 'Andrea'
-#	 when schema
 	 Then print all data
 EOF
     save_output have_valid.json
-    assert_output ''
+    assert_output '[]'
 }
 
 @test "Given I have a '_ array' named '' inside ''" {
