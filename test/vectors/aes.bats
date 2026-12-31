@@ -14,8 +14,11 @@ load ../bats_setup
     refute_output --partial "private-aes-test-input"
 }
 
-@test "AES CBC" {
-    Z aes_cbc.lua
+@test "AES-GCM IEEE 802.1 known-answer vectors" {
+    run "$ZENROOM_EXECUTABLE" "$T/aes_gcm_ieee.lua"
+    assert_success
+    assert_line "60-byte Packet Encryption Using GCM-AES-128 passed"
+    assert_line "60-byte Packet Encryption Using GCM-AES-256 passed"
 }
 
 @test "AES_CTR" {

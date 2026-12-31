@@ -22,6 +22,7 @@
 --]]
 
 ECDH = require_once'zenroom_ecdh'
+local gcm <const> = AES.new('AES-GCM')
 
 -- defined outside because reused across different schemas
 local function public_key_f(o)
@@ -94,47 +95,39 @@ When("create ecdh key with secret ''",
     _ecdh_key_from_secret
 )
 
+local function encrypt_secret_message(key, text)
+	local header = ACK.header or OCTET.from_string('DefaultHeader')
+	local iv = O.random(32)
+	local ciphertext, tag = gcm:encrypt(key, text, iv, header)
+	ACK.secret_message = {header = header, iv = iv, text = ciphertext, checksum = tag}
+	new_codec('secret message')
+end
+
+local function decrypt_secret_message(key, message)
+	empty'text'
+	empty'checksum'
+	zencode_assert(message.checksum, 'Missing checksum in secret message')
+	local plaintext = gcm:decrypt(key, message.text, message.iv, message.checksum, message.header)
+	ACK.text = plaintext
+	ACK.checksum = message.checksum
+	new_codec'text'
+	new_codec'checksum'
+end
+
 -- encrypt with a header and secret
 When("encrypt secret message '' with ''",function(msg, sec)
 		local text = have(msg)
 		local sk = have(sec)
 		empty'secret message'
 		-- KDF2 sha256 on all secrets
-		local secret = KDF(sk)
-		ACK.secret_message = {
-			header = ACK.header or OCTET.from_string('DefaultHeader'),
-			iv = O.random(32)
-		}
-		ACK.secret_message.text, ACK.secret_message.checksum =
-			ECDH.aead_encrypt(
-			secret,
-			text,
-			ACK.secret_message.iv,
-			ACK.secret_message.header
-		)
-		new_codec('secret message')
+		encrypt_secret_message(KDF(sk), text)
 end)
 
 -- decrypt with a secret
 When("decrypt text of '' with ''",function(msg, sec)
 		local sk = have(sec)
-		local text = have(msg)
-		empty'text'
-		empty'checksum'
-		local secret = KDF(sk)
-		-- KDF2 sha256 on all secrets, this way the
-		-- secret is always 256 bits, safe for direct aead_decrypt
-		ACK.text, ACK.checksum =
-			ECDH.aead_decrypt(
-			secret,
-			text.text,
-			text.iv,
-			text.header
-		)
-		zencode_assert(ACK.checksum == text.checksum,
-			   'Decryption error: authentication failure, checksum mismatch')
-		new_codec'text'
-		new_codec'checksum'
+		local message = have(msg)
+		decrypt_secret_message(KDF(sk), message)
 end)
 
 -- check various locations to find the public key
@@ -156,38 +149,18 @@ end
 -- encrypt to a single public key
 When("encrypt secret message of '' for ''",function(msg, _key)
 		local sk = havekey'ecdh'
-		have(msg)
+		local text = have(msg)
 		local pk = _pubkey_compat(_key)
 		empty'secret message'
-		local key = ECDH.session(sk, pk)
-		ACK.secret_message = {
-			header = ACK.header or OCTET.from_string('DefaultHeader'),
-			iv = O.random(32)
-		}
-		ACK.secret_message.text, ACK.secret_message.checksum =
-			ECDH.aead_encrypt(
-			key,
-			ACK[msg],
-			ACK.secret_message.iv,
-			ACK.secret_message.header
-		)
-		new_codec('secret message')
+		encrypt_secret_message(ECDH.session(sk, pk), text)
 end)
 
 When("decrypt text of '' from ''",function(secret, _key)
 		local sk = havekey'ecdh'
-		have(secret)
+		local messages = have(secret)
 		local pk = _pubkey_compat(_key)
-		local message = ACK[secret][_key] or ACK[secret]
-		local session = ECDH.session(sk, pk)
-		ACK.text, ACK.checksum =
-			ECDH.aead_decrypt(session, message.text, message.iv, message.header)
-		zencode_assert(
-			ACK.checksum == message.checksum,
-			'Failed verification of integrity for secret message'
-		)
-		new_codec'text'
-		new_codec'checksum'
+		local message = messages[_key] or messages
+		decrypt_secret_message(ECDH.session(sk, pk), message)
 end)
 
 -- sign a message and verify

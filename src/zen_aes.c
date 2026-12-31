@@ -47,24 +47,18 @@ extern void AES_GCM_ENCRYPT(octet *K, octet *IV, octet *H, octet *P, octet *C, o
 extern void AES_GCM_DECRYPT(octet *K, octet *IV, octet *H, octet *C, octet *P, octet *T);
 
 /*
-   AES-GCM encrypt with Additional Data (AEAD) encrypts and
-   authenticate a plaintext to a ciphtertext. Function compatible with
-   IEEE P802.1 specification. Errors out if encryption fails, else
-   returns the secret ciphertext and a SHA256 of the header to
-   checksum the integrity of the accompanying plaintext, to be
-   compared with the one obtained by @{aead_decrypt}.
+   Encrypt plaintext with AES-GCM and return the ciphertext and
+   authentication tag covering the ciphertext and additional data.
 
    @param key AES key octet (must be 16, 24 or 32 bytes long)
    @param message input text in an octet
    @param iv initialization vector. If the key is reused several times,
           this param should be random, so the iv/key is different every time.
           Follow RFC5116, section 3.1 for recommendations
-   @param header clear text, authenticated for integrity (checksum)
-   @param tag the authenticated tag. As per RFC5116, this should be 16 bytes
-          long
+   @param header additional authenticated data
    @function gcm_encrypt(key, message, iv, h)
    @treturn[1] octet containing the output ciphertext
-   @treturn[1] octet containing the authentication tag (checksum)
+   @treturn[1] octet containing the 16-byte authentication tag
 */
 static int gcm_encrypt(lua_State *L) {
 	BEGIN();
@@ -94,16 +88,14 @@ end:
 }
 
 /*
-   AES-GCM decrypt with Additional Data (AEAD) decrypts and
-   authenticate a plaintext to a ciphtertext . Compatible with IEEE
-   P802.1 specification.
+   Use an AES-GCM object for authenticated decryption.
 
    @param key AES key octet
-   @param message input text in an octet
+   @param ciphertext input ciphertext octet
    @param iv initialization vector
    @param header the additional data
-   @treturn[1] octet containing the output ciphertext
-   @treturn[1] octet containing the authentication tag (checksum)
+   @treturn[1] octet containing the output plaintext
+   @treturn[1] octet containing the computed authentication tag
    @function gcm_decrypt(key, ciphertext, iv, h)
 */
 
