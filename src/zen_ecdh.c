@@ -21,7 +21,8 @@
 /// <h1>Elliptic Curve Diffie-Hellman (ECDH)</h1>
 //
 //  This module provides ECDH key agreement and ECDSA signatures.
-//  Use the AES module for symmetric encryption with a derived key.
+//  Use @{AES} for symmetric encryption with a derived key. Pass the
+//  expected authentication tag to the AES-GCM decryption method.
 //
 //  @module ECDH
 //  @author Denis "Jaromil" Roio

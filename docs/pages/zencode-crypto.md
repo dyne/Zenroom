@@ -2,6 +2,10 @@
 
 # Symmetric cryptography
 
+If both parties already share a raw AES key, use the
+[direct AES-GCM scenario](aes.md#direct-aes-gcm-in-zencode).
+For password-based encryption, use the ECDH scenario described below.
+
 This is a simple technique to hide a secret using a common password known to all participants.
 
 The algorithm used is

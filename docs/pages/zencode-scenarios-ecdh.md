@@ -16,7 +16,11 @@ The ECDH stands for [Elliptic-curve Diffie-Hellmann](https://en.wikipedia.org/wi
 In Zenroom, the *scenario ecdh* allows you to do asymetric encryption/decription along with cryptographically signing and verifying signatures.
 The default curve used in Zenroom for all the ECDH cryptography (including keypair generation is) the *SECP256K1* but many other curves are supported, like *ed25519* or *bls383* (the full list is [here](https://github.com/dyne/Zenroom/tree/master/lib/milagro-crypto-c/src)). In order to change the curve used, you'll need to rebuild Zenroom.
 
-
+The ECDH scenario uses AES-GCM to encrypt and authenticate secret messages.
+For raw shared keys and explicit IVs, use the
+[direct AES-GCM scenario](aes.md#direct-aes-gcm-in-zencode). Lua code using
+the former ECDH encryption helpers should use the
+[AES object methods](aes.md#migrate-from-procedural-lua-calls).
 
 
  

@@ -29,10 +29,24 @@
 
 /// <h1>Advanced Encryption Standard (AES)</h1>
 //
-//  AES Block cipher in varoius modes.
+//  Create a reusable AES object with `AES.new('AES-CTR')` or
+//  `AES.new('AES-GCM')`. Each object holds only its mode. All method
+//  arguments and results are Zenroom octets.
 //
-//  AES encryption and decryption functionalities are provided by
-//  this module.
+//  CTR uses `ctr:encrypt(key, message, counter)` and
+//  `ctr:decrypt(key, ciphertext, counter)`. It accepts a 16- or 32-byte
+//  key and a 16-byte initial counter. Reserve a non-overlapping counter
+//  range for every encryption with the same key. CTR provides no
+//  authentication.
+//
+//  GCM uses `gcm:encrypt(key, message, iv, header)` and
+//  `gcm:decrypt(key, ciphertext, iv, tag, header)`. It accepts a 16-,
+//  24- or 32-byte key and an IV of at least 12 bytes. Use a fresh IV
+//  for every encryption with the same key. Encryption returns the
+//  ciphertext and a 16-byte tag. The header is optional. Decryption
+//  raises an error on authentication failure and returns no plaintext.
+//
+//  See the [AES migration guide](../../../aes.md) for examples.
 //
 //  @module AES
 //  @author Denis "Jaromil" Roio

@@ -25,6 +25,20 @@ Git logs.
 Binaries and source-code of recent stable release series are available
 on https://files.dyne.org/zenroom . 
 
+## Unreleased
+
+- **Breaking Lua change.** Use `AES.new('AES-CTR')` or `AES.new('AES-GCM')`
+  with `:encrypt` and `:decrypt`. The procedural AES functions and ECDH
+  encryption aliases have been removed. GCM decryption now requires the
+  expected tag and releases plaintext only after authentication succeeds.
+- AES-CTR now processes the entire message. Bytes after the first block of
+  affected legacy ciphertexts may have been left in cleartext. The
+  corrected implementation cannot transparently decrypt those ciphertexts.
+- Zencode's `aes` scenario supports AES-GCM with a raw symmetric key, explicit
+  IV, authentication tag and optional header. The
+  [AES migration guide](docs/pages/aes.md) includes runnable Lua and Zencode
+  examples.
+
 ## Nov 2023: Stable release series `v4` is latest
 
 Development plans include the implementation of new schemes like
