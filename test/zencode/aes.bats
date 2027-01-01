@@ -3,6 +3,13 @@ load ../diagnostic_assertions.bash
 
 write_contracts() {
     local header_input= header_argument=
+    local iv_input="Given I have a 'hex' named 'iv'"
+    local iv_argument="and IV 'iv'" print_iv=
+    if [ "${2:-explicit}" = automatic ]; then
+        iv_input=
+        iv_argument='and automatic IV'
+        print_iv="Then print the 'iv' as 'hex'"
+    fi
     if [ "$1" = header ]; then
         header_input="Given I have a 'hex' named 'aad'"
         header_argument=" and header 'aad'"
@@ -10,10 +17,11 @@ write_contracts() {
     cat > "$TMP/encrypt.zen" <<EOF
 Scenario 'aes'
 Given I have a 'hex' named 'key'
-Given I have a 'hex' named 'iv'
+$iv_input
 Given I have a 'hex' named 'message'
 $header_input
-When I encrypt 'message' with AES GCM using key 'key' and IV 'iv'$header_argument
+When I encrypt 'message' with AES GCM using key 'key' $iv_argument$header_argument
+$print_iv
 Then print the 'ciphertext' as 'hex'
 Then print the 'tag' as 'hex'
 EOF
@@ -198,4 +206,62 @@ EOF
     [[ "$heap" == *'name = "key"'* ]]
     [[ "$stderr" != *"$key"* ]]
     [[ "$heap" != *"$key"* ]]
+}
+
+@test "AES-GCM automatic IV round trips through explicit-IV decryption with and without a header" {
+    write_header_vector
+    jq 'del(.iv, .ciphertext, .tag)' "$TMP/vector.json" > "$TMP/input.json"
+    local variant
+    for variant in no_header header; do
+        write_contracts "$variant" automatic
+        run --separate-stderr "$ZENROOM_EXECUTABLE" -z -a "$TMP/input.json" "$TMP/encrypt.zen"
+        assert_success
+        jq -e 'keys == ["ciphertext", "iv", "tag"] and
+               (.iv | test("^[0-9a-f]{24}$")) and
+               (.tag | test("^[0-9a-f]{32}$"))' <<< "$output"
+        jq --slurpfile input "$TMP/input.json" '. + ($input[0] | {key, aad})' <<< "$output" > "$TMP/ciphertext.json"
+
+        run --separate-stderr "$ZENROOM_EXECUTABLE" -z -a "$TMP/ciphertext.json" "$TMP/decrypt.zen"
+        assert_success
+        assert_output "$(jq -c '{plaintext: .message}' "$TMP/input.json")"
+    done
+}
+
+@test "AES-GCM automatic IV results cannot authenticate after any parameter is changed" {
+    write_contracts header automatic
+    write_header_vector
+    jq 'del(.iv, .ciphertext, .tag)' "$TMP/vector.json" > "$TMP/input.json"
+    run --separate-stderr "$ZENROOM_EXECUTABLE" -z -a "$TMP/input.json" "$TMP/encrypt.zen"
+    assert_success
+    jq --slurpfile input "$TMP/input.json" '. + ($input[0] | {key, aad})' <<< "$output" > "$TMP/ciphertext.json"
+
+    local name
+    for name in iv aad ciphertext tag; do
+        jq --arg name "$name" '.[$name] |= ((if startswith("0") then "1" else "0" end) + .[1:])' \
+            "$TMP/ciphertext.json" > "$TMP/tampered.json"
+        diagnostic_binding 'debug=3' "$TMP/decrypt.zen" "$TMP/tampered.json"
+        [[ $diagnostic_status != 0 && ! -s "$TMP/stdout" ]]
+        diagnostic_compact
+        diagnostic_metadata 'AES-GCM authentication failed'
+        diagnostic_no_markers "$(jq -r .key "$TMP/input.json")" "$(jq -r .message "$TMP/input.json")"
+    done
+}
+
+@test "AES-GCM automatic IV discovery treats the IV as an output" {
+    write_header_vector
+    jq 'del(.iv, .ciphertext, .tag)' "$TMP/vector.json" > "$TMP/input.json"
+    local variant names expected
+    for variant in no_header header; do
+        write_contracts "$variant" automatic
+        names='["key", "message"]'
+        if [ "$variant" = header ]; then names='["aad", "key", "message"]'; fi
+        expected=$(jq -nc --argjson names "$names" '$names | map({
+            key: ., value: {bintype: "zenroom.octet", encoding: "hex", name: ., zentype: "e"}
+        }) | {CODEC: from_entries}')
+        write_zencode_exec_input scope=given,logfmt=json "$TMP/encrypt.zen" "$TMP/input.json" > "$TMP/zencode.stdin"
+        run --separate-stderr "$ZENCODE_EXECUTABLE" < "$TMP/zencode.stdin"
+        assert_success
+        assert_output "$expected"
+        [[ "$stderr" != *"$(jq -r .key "$TMP/input.json")"* ]]
+    done
 }

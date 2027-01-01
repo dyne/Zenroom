@@ -82,8 +82,9 @@ the original plaintext if you need to re-encrypt it.
 
 ## Direct AES-GCM in Zencode
 
-Use the `aes` scenario when both parties already share a raw AES key. Supply
-the key and IV explicitly. Use the same header on both sides, or omit
+Use the `aes` scenario when both parties already share a raw AES key. The
+explicit-IV contracts below take the key and IV as inputs. Use the same header
+on both sides, or omit
 `and header 'header'` and its `Given` line in both contracts.
 
 Save this test-only key as `key.json`.
@@ -143,3 +144,81 @@ jq '.tag |= ((if startswith("0") then "1" else "0" end) + .[1:])' decrypt-input.
 
 For Zencode password-based encryption and encryption for a public-key
 recipient, see the [ECDH scenario](zencode-scenarios-ecdh.md).
+
+### Encrypt with an automatic IV
+
+The automatic form has separate statements for messages with and without a header.
+
+```gherkin
+When I encrypt 'message' with AES GCM using key 'key' and automatic IV
+When I encrypt 'message' with AES GCM using key 'key' and automatic IV and header 'header'
+```
+
+Save this separate test-only key as `auto-key.json`.
+
+```json
+{"key":"202122232425262728292a2b2c2d2e2f"}
+```
+
+Save this input as `auto-input.json`.
+
+```json
+{"header":"010203","message":"68656c6c6f"}
+```
+
+Save this contract as `auto-encrypt.zen`.
+
+```gherkin
+Scenario 'aes'
+Given I have a 'hex' named 'key'
+Given I have a 'hex' named 'header'
+Given I have a 'hex' named 'message'
+When I encrypt 'message' with AES GCM using key 'key' and automatic IV and header 'header'
+Then print the 'iv' as 'hex'
+Then print the 'ciphertext' as 'hex'
+Then print the 'tag' as 'hex'
+```
+
+The encryption result is a JSON object with `iv`, `ciphertext` and `tag`. The
+hex IV has 24 characters and the hex tag has 32. Use the existing
+`decrypt.zen` from above with the generated IV and the original header.
+The last command prints `{"plaintext":"68656c6c6f"}`.
+
+```sh
+./zenroom -z -k auto-key.json -a auto-input.json auto-encrypt.zen > auto-ciphertext.json &&
+jq --slurpfile input auto-input.json '. + ($input[0] | {header})' auto-ciphertext.json > auto-decrypt-input.json &&
+./zenroom -z -k auto-key.json -a auto-decrypt-input.json decrypt.zen
+```
+
+For the headerless variant, remove the header input and the
+`and header 'header'` clause from both contracts. Pass the encryption result
+directly as decryption data. Check each command's exit status before using
+its output. Decryption with a modified IV, header, ciphertext or tag exits
+with an error and returns no plaintext.
+
+### Automatic IV policy
+
+Automatic AES-GCM encryption uses a fresh 12-byte IV drawn directly from
+Zenroom's existing host entropy bridge on each invocation. Configured VM seeds,
+Lua reseeding and VM snapshots do not determine the draw. Only use this mode
+where each host supplies independent production randomness. A replay environment
+that also replays host randomness is unsuitable. If the source is missing or
+fails, automatic encryption fails. Cortex-M's deterministic backend cannot
+supply automatic IVs.
+
+Automatic encryption reserves `iv`, `ciphertext` and `tag`. A name collision,
+unavailable entropy or failed encryption is an error and publishes none of the
+three values. Keep the 12-byte IV and 16-byte tag with the ciphertext and send
+the original header when one was used. The header is authenticated and remains
+in the clear.
+
+Follow [NIST SP 800-38D, sections 8.2 and 8.3](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf).
+For a key used with random IVs, count every authenticated-encryption invocation
+using that key toward a total of at most 2³², across all processes, devices,
+implementations and IV lengths. Enforce a shared budget or allocate disjoint
+sub-budgets before distributing the key. Rotate to a fresh key before exhausting
+the budget and after any loss of trustworthy usage records. Use a separate key
+for deterministic 96-bit IVs. Any explicit 96-bit IVs with the same key must
+follow the same random construction, and IVs must never be reused for a key.
+Zenroom holds no persistent per-key counter. Restarting, cloning or restoring
+a VM does not renew the budget.
