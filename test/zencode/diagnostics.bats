@@ -68,7 +68,7 @@ check_failure() {
 
 @test "an inline literal does not label an undeclared CODEC or heap entry" {
     write_nested_fixture
-    sed "/^When debug/i When prepare a runtime field" "$TMP/case.zen" > "$TMP/runtime.zen"
+    awk '/^When debug/ { print "When prepare a runtime field" } { print }' "$TMP/case.zen" > "$TMP/runtime.zen"
     local prelude="When('prepare a runtime field', function()
         local label = '$script_marker'
         ACK[label] = O.from_string('$test_marker')
@@ -160,7 +160,7 @@ EOF
 @test "guarded keyring debug and denials retain safe names and categories" {
     local key_marker=CANARY_GUARDED_SCALAR_A8R3N7XXXX
     local encoded
-    encoded=$(printf '%s' "$key_marker" | base64 -w0)
+    encoded=$(printf '%s' "$key_marker" | jq -jRs '@base64')
     jq -nc --arg key "$encoded" '{keyring: {ecdh: $key}}' > "$TMP/input.json"
     cat > "$TMP/case.zen" <<'EOF'
 Scenario ecdh
