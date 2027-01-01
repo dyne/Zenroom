@@ -79,6 +79,8 @@ audit_entropy_bypass() {
             esac
         fi
         case "$hit" in
+            # Android before API 28 uses Bionic for the same pinned Sailfish wipe.
+            "$root/src/sfpool.h:"*":  arc4random_buf(dst, size);") ;;
             "$source_root/randombytes.c":*) ;;
             "$source_root/randombytes.h":*) ;;
             "$source_root/zen_random.c":*) ;;
@@ -174,7 +176,7 @@ audit_backend_relocations() {
     for object in "$dir"/*.o; do
         [[ -f $object ]] || continue
         if [[ $object != "$dir/zen_keyring_pool.o" ]]; then
-            hits=$(nm -u "$object" | match_lines '[[:space:]]getrandom(@|$)' || true)
+            hits=$(nm -u "$object" | match_lines '[[:space:]](getrandom|arc4random_buf)(@|$)' || true)
             if [[ -n $hits ]]; then
                 printf 'Sailfish entropy relocation outside the keyring allocator: %s\n' "$object" >&2
                 return 1
@@ -244,8 +246,12 @@ if [[ ${1:-} == --self-test ]]; then
         exit 1
     fi
     mkdir "$scratch/arc4random"
-    printf 'void example(void) { arc4random_buf(0, 1); }\n' \
-        > "$scratch/arc4random/forbidden.c"
+    cat > "$scratch/arc4random/forbidden.c" <<'EOF'
+#include <stdlib.h>
+void example(void *dst, size_t size) {
+  arc4random_buf(dst, size);
+}
+EOF
     if audit_entropy_bypass "$scratch/arc4random"; then
         printf '%s\n' 'arc4random_buf bypass self-test unexpectedly passed' >&2
         exit 1
@@ -306,6 +312,11 @@ if [[ ${1:-} == --self-test ]]; then
         exit 1
     fi
     if [[ $(uname -s) == Linux ]]; then
+        ${CC:-cc} -c "$scratch/arc4random/forbidden.c" -o "$scratch/arc4random/forbidden.o"
+        if audit_backend_relocations "$scratch/arc4random"; then
+            printf '%s\n' 'arc4random_buf relocation self-test unexpectedly passed' >&2
+            exit 1
+        fi
         mkdir "$scratch/pool-owner"
         verify_sailfish_pin
         local_milagro="$root/lib/milagro-crypto-c"
@@ -344,13 +355,15 @@ audit_runtime_relocations
 audit_archive_residues
 if [[ -f $root/libzenroom.so ]]; then
     undefined=$(nm -D --undefined-only "$root/libzenroom.so")
-    if match_lines 'RAND_bytes|arc4random' <<< "$undefined" >/dev/null; then
+    if match_lines 'RAND_bytes|arc4random' <<< "$undefined" | grep -Ev '[[:space:]]arc4random_buf(@|$)' >/dev/null; then
         printf '%s\n' 'forbidden unresolved OS RNG symbol in libzenroom.so' >&2
         exit 1
     fi
-    if match_lines '[[:space:]]getrandom(@|$)' <<< "$undefined" >/dev/null &&
-        ! { [[ -f $sailfish_owner.o ]] && nm -u "$sailfish_owner.o" | match_lines '[[:space:]]getrandom$' >/dev/null; }; then
-        printf '%s\n' 'unresolved getrandom has no Sailfish owner in libzenroom.so' >&2
-        exit 1
-    fi
+    for symbol in getrandom arc4random_buf; do
+        if match_lines "[[:space:]]${symbol}(@|$)" <<< "$undefined" >/dev/null &&
+            ! { [[ -f $sailfish_owner.o ]] && nm -u "$sailfish_owner.o" | match_lines "[[:space:]]${symbol}$" >/dev/null; }; then
+            printf 'unresolved %s has no Sailfish owner in libzenroom.so\n' "$symbol" >&2
+            exit 1
+        fi
+    done
 fi
