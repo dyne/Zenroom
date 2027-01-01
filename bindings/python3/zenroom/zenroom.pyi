@@ -1,43 +1,27 @@
-from enum import Enum
-from typing import Any, Callable, Optional, Mapping
-from ctypes import CDLL
-
-
-_LIBZENROOM: CDLL
-
+from typing import Any, Optional, Union
 
 class ZenResult:
-    output: str = ...
-    logs: str = ...
-    result: Optional[Mapping] = ...
+    output: str
+    logs: str
+    returncode: int
+    result: Any
 
-    def __post_init__(self) -> None:
-        ...
-
-    def __init__(self, output: Any, error: Any) -> None:
-        ...
-
-
-def _apply_call(
-        call: Callable,
-        script: str,
-        conf: Optional[str],
-        keys: Optional[str],
-        data: Optional[str]) -> ZenResult:
-    ...
-
+    def __init__(self, output: str, logs: str, returncode: int = 0) -> None: ...
 
 def zenroom_exec(
-        script: str,
-        conf: Optional[str],
-        keys: Optional[str],
-        data: Optional[str]) -> ZenResult:
-    ...
-
+    script: str,
+    conf: Optional[Union[str, bytes]] = None,
+    keys: Optional[str] = None,
+    data: Optional[str] = None,
+    extra: Optional[str] = None,
+    context: Optional[str] = None,
+) -> ZenResult: ...
 
 def zencode_exec(
-        script: str,
-        conf: Optional[str],
-        keys: Optional[str],
-        data: Optional[str]) -> ZenResult:
-    ...
+    script: str,
+    conf: Optional[Union[str, bytes]] = None,
+    keys: Optional[str] = None,
+    data: Optional[str] = None,
+    extra: Optional[str] = None,
+    context: Optional[str] = None,
+) -> ZenResult: ...

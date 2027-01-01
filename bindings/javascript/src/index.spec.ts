@@ -309,7 +309,7 @@ test("direct WASM hash and sign helpers omit rejected arguments", async (t) => {
     ["eddsa", signMarker.padStart(64, "0"), "616263"]);
   const logs = stderr.join("\n");
   t.true(status !== 0);
-  t.deepEqual(callbacks.slice(0, 2), ["error", "abort"]);
+  t.deepEqual(callbacks, ["error", "abort", "ok"]);
   t.true(stdout.length === 0);
   t.true(logs.includes("api_sign ed25519_secret_key :: invalid hexadecimal input"));
   t.false(logs.includes(signMarker), "Malformed signing input appeared in stderr");

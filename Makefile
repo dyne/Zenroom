@@ -110,6 +110,16 @@ check-js: ## Run tests using the WASM build for Node
 	ZENROOM_EXECUTABLE="${pwd}/zenroom" \
 		ZENCODE_EXECUTABLE="${pwd}/test/zencode_exec.mjs" ninja -C meson test
 
+HOST_NATIVE_ROOT ?= ${pwd}
+HOST_WASM_ROOT ?= ${pwd}
+.PHONY: check-host-conformance
+check-host-conformance: ## Check the shared execution outcomes across C, Rust, Go, Python and JavaScript
+	python3 test/api/execution_status.py "$(abspath $(HOST_NATIVE_ROOT))"
+	PATH="$(abspath $(HOST_NATIVE_ROOT)):$$PATH" cargo test --manifest-path bindings/rust/Cargo.toml --test execution_status -- --nocapture
+	cd bindings/golang/zenroom && PATH="$(abspath $(HOST_NATIVE_ROOT)):$$PATH" go test -count=1 -v -run '^TestSharedExecutionOutcomes$$'
+	cd bindings/python3 && PATH="$(abspath $(HOST_NATIVE_ROOT)):$$PATH" pytest -s tests/test_execution_status.py
+	yarn --cwd "$(abspath $(HOST_WASM_ROOT))/bindings/javascript" test --match='host execution outcome/*' --match='WASM wrapper*'
+
 check-rs: test-exec := ${pwd}/test/zenroom_exec_rs/target/debug/zenroom_exec_rs
 check-rs:
 	test -x ./lua-exec

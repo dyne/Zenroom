@@ -10,6 +10,8 @@ import (
 type ZenResult struct {
 	Output string
 	Logs   string
+	// ExitCode is -1 when the process has no numeric exit status.
+	ExitCode int
 }
 
 var execCommand = exec.Command
@@ -28,31 +30,30 @@ func ZenExecExtra(aux string, script string, conf string, keys string, data stri
 	execCmd := execCommand(aux)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	stdinReader, stdinWriter := io.Pipe()
-	writeErr := make(chan error, 1)
-	go func() {
-		defer close(writeErr)
-		err := writeRequestTo(stdinWriter, script, conf, keys, data, extra, context)
-		if err != nil {
-			_ = stdinWriter.CloseWithError(err)
-			writeErr <- err
-			return
-		}
-		writeErr <- stdinWriter.Close()
-	}()
-
-	execCmd.Stdin = stdinReader
 	execCmd.Stdout = &stdout
 	execCmd.Stderr = &stderr
 
-	err := execCmd.Run()
-	if closeErr := stdinReader.Close(); err == nil && closeErr != nil {
-		err = closeErr
+	stdin, err := execCmd.StdinPipe()
+	if err != nil {
+		return ZenResult{ExitCode: -1, Logs: "could not open Zenroom input pipe"}, false
 	}
-	if requestErr := <-writeErr; err == nil && requestErr != nil {
-		err = requestErr
+	if err := execCmd.Start(); err != nil {
+		_ = stdin.Close()
+		return ZenResult{ExitCode: -1, Logs: "could not start Zenroom runtime"}, false
 	}
-	return ZenResult{Output: stdout.String(), Logs: stderr.String()}, err == nil
+
+	writeErr := writeRequestTo(stdin, script, conf, keys, data, extra, context)
+	closeErr := stdin.Close()
+	waitErr := execCmd.Wait()
+	result := ZenResult{ExitCode: execCmd.ProcessState.ExitCode(), Logs: stderr.String()}
+	if waitErr != nil || writeErr != nil || closeErr != nil {
+		if result.Logs == "" {
+			result.Logs = "Zenroom execution failed"
+		}
+		return result, false
+	}
+	result.Output = stdout.String()
+	return result, true
 }
 
 func writeRequestTo(w io.Writer, script string, conf string, keys string, data string, extra string, context string) error {
