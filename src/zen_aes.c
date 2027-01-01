@@ -319,7 +319,27 @@ static int aes_ctr_process(lua_State *L) {
 	return 1;
 }
 
-enum { GCM_TAG_BYTES = 16 };
+enum { GCM_IV_BYTES = 12, GCM_TAG_BYTES = 16 };
+
+static int aes_gcm_iv(lua_State *L) {
+	if(lua_gettop(L) != 0)
+		return luaL_error(L, "AES-GCM automatic IV takes no arguments");
+#ifdef ARCH_CORTEX
+	return luaL_error(L, "AES-GCM automatic IV requires host entropy");
+#else
+	/* Draw on demand so neither VM reseeding nor restoring VM state
+	 * determines the next IV. This is separate from Sailfish release. */
+	octet *iv = o_new(L, GCM_IV_BYTES);
+	if(!iv)
+		return luaL_error(L, "Could not allocate AES-GCM IV");
+	if(zen_entropy_fill(iv->val, GCM_IV_BYTES) != 0) {
+		o_free(L, iv);
+		return luaL_error(L, "AES-GCM automatic IV requires host entropy");
+	}
+	iv->len = GCM_IV_BYTES;
+	return 1;
+#endif
+}
 
 static bool aes_gcm_run(const octet *key, const octet *iv, const octet *header,
 			const octet *input, char *output, char *tag, bool decrypt) {
@@ -349,7 +369,7 @@ static int aes_gcm_process(lua_State *L, bool decrypt) {
 		return luaL_error(L, "AES-GCM key must be 16, 24 or 32 bytes");
 	const octet *input = aes_octet_arg(L, 3, decrypt ? "ciphertext" : "message");
 	const octet *iv = aes_octet_arg(L, 4, "IV");
-	if(iv->len < 12)
+	if(iv->len < GCM_IV_BYTES)
 		return luaL_error(L, "AES-GCM IV must be at least 12 bytes");
 	const octet *tag = NULL;
 	if(decrypt) {
@@ -426,7 +446,7 @@ static int aes_decrypt(lua_State *L) {
 
 int luaopen_aes(lua_State *L) {
 	const struct luaL_Reg aes_class[] = {
-		{"new", aes_new}, {"fsp", aes_fsp_process},
+		{"new", aes_new}, {"fsp", aes_fsp_process}, {"gcm_iv", aes_gcm_iv},
 		{NULL, NULL}
 	};
 	const struct luaL_Reg aes_methods[] = {

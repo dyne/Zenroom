@@ -105,6 +105,7 @@ wrap-js: # Generate the ./zenroom exec wrapper on node-wasm builds
 
 check-js: ## Run tests using the WASM build for Node
 	yarn --cwd bindings/javascript test
+	node test/aes_auto_iv.cjs bindings/javascript/dist/main/zenroom.js
 	$(MAKE) wrap-js
 	meson setup meson/ build/ -D "tests=['lua','zencode']"
 	ZENROOM_EXECUTABLE="${pwd}/zenroom" \
