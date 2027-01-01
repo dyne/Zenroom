@@ -22,6 +22,7 @@
 
 #include <zen_error.h>
 #include <zen_octet.h>
+#include <zen_memory.h>
 #include <zen_keyring_guard.h>
 #include <zenroom.h>
 #include <lua_functions.h>
@@ -257,18 +258,19 @@ static int p256_sign(lua_State *L){
 		SAFE_GOTO(sk->len == SK_SIZE, "Invalid size for P256 secret key");
 	}
 	m = o_arg(L, 2); SAFE_GOTO(m, "Could not allocate message");
-	HASH256_init(&sha256);
-	for(int i = 0; i < m->len; i++) {
-		HASH256_process(&sha256, m->val[i]);
-	}
-	HASH256_hash(&sha256, hash);
-
 	sig = o_new(L, SIG_SIZE); SAFE_GOTO(sig, "Could not create signature");
 	sig->len = SIG_SIZE;
 
 	if(n_args > 2) {
 		k = o_arg(L, 3); SAFE_GOTO(k, "Could not allocate ephemeral key");
 	}
+
+	HASH256_init(&sha256);
+	for(int i = 0; i < m->len; i++) {
+		HASH256_process(&sha256, m->val[i]);
+	}
+	HASH256_hash(&sha256, hash);
+	zen_memory_zero(&sha256, sizeof(sha256));
 
 	if(guarded) {
 		struct p256_key_operation args = { Z, (const uint8_t *)hash, sig };
@@ -279,6 +281,7 @@ static int p256_sign(lua_State *L){
 					  (uint8_t *)hash, HASH_SIZE), "Could not sign message");
 	}
 end:
+	zen_memory_zero(hash, sizeof(hash));
 	o_free(L, m);
 	o_free(L, sk);
 	o_free(L, k);
@@ -319,11 +322,13 @@ static int p256_verify(lua_State *L) {
 		HASH256_process(&sha256, m->val[i]);
 	}
 	HASH256_hash(&sha256, hash);
+	zen_memory_zero(&sha256, sizeof(sha256));
 
 	lua_pushboolean(L, p256_ecdsa_verify((uint8_t *)sig->val,
 					     (uint8_t *)raw_pk->val,
 					     (uint8_t *)hash, HASH_SIZE) == 0);
 end:
+	zen_memory_zero(hash, sizeof(hash));
 	o_free(L, m);
 	o_free(L, sig);
 	o_free(L, raw_pk);

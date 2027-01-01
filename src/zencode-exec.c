@@ -20,12 +20,14 @@
 // for usage information see: bindings/README.md
 
 #include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <getopt.h>
 
 #include <zenroom.h>
+#include <zen_memory.h>
 #include <encoding.h>
 
 #if !defined(ARCH_WIN)
@@ -42,12 +44,13 @@
 #define SCRIPT_BUFFER_SIZE MAX_ZENCODE
 #endif
 
-static char conf        [MAX_CONFIG];
-static char script_b64  [SCRIPT_BUFFER_SIZE];
-static char keys_b64    [MAX_FILE];
-static char data_b64    [MAX_FILE];
-static char extra_b64   [MAX_FILE];
-static char context_b64 [MAX_FILE];
+static char conf[MAX_CONFIG];
+static char encoded[MAX_FILE];
+
+struct request_line {
+	char *bytes;
+	size_t capacity;
+};
 
 static void strip_eol(char *line) {
 	size_t len = strlen(line);
@@ -80,53 +83,62 @@ static void resolve_context_mode(const char *context, const char **runtime_conte
 	*sideload_lua = NULL;
 }
 
-static char *line_alloc(char *in, int max) {
-	if( ! fgets(in, max, stdin) ) return NULL;
-	if(line_is_truncated(in)) {
-		fprintf(stderr,"%s error: base64 input line out of bounds.\n", CMDNAME);
-		exit(EXIT_FAILURE);
+static bool read_line(struct request_line *line, int max) {
+	if(!fgets(encoded, max, stdin)) {
+		if(!ferror(stdin)) return true;
+		zen_memory_zero(encoded, (size_t)max);
+		fprintf(stderr, "%s error: reading input line failed.\n", CMDNAME);
+		return false;
 	}
-	if(in[0]=='\n') return NULL; // newline is empty line
-	if(in[0]=='\r') return NULL; // carriage return is empty line
-	strip_eol(in);
-	int len = is_base64(in);
+	size_t bytes = strlen(encoded);
+	/* A malformed line can contain an embedded NUL. Only a terminator
+	 * after the delimiter proves how much fgets wrote. */
+	size_t extent = bytes && encoded[bytes - 1] == '\n' ? bytes + 1 : (size_t)max;
+	bool ok = false;
+	if(line_is_truncated(encoded)) {
+		fprintf(stderr, "%s error: base64 input line out of bounds.\n", CMDNAME);
+		goto end;
+	}
+	if(encoded[0] == '\n' || encoded[0] == '\r') {
+		ok = true;
+		goto end;
+	}
+	strip_eol(encoded);
+	int len = is_base64(encoded);
 	if(!len) {
-		fprintf(stderr,"Invalid input base64 encoding\n");
-		exit(EXIT_FAILURE);
+		fprintf(stderr, "Invalid input base64 encoding\n");
+		goto end;
 	}
-	size_t decoded_len = (size_t)B64decoded_len(len);
-	char *line = malloc(decoded_len + 1);
-	if(!line) {
-		fprintf(stderr,"%s error: cannot allocate decoded input line.\n", CMDNAME);
-		exit(EXIT_FAILURE);
+	line->capacity = (size_t)B64decoded_len(len) + 1;
+	line->bytes = malloc(line->capacity);
+	if(!line->bytes) {
+		fprintf(stderr, "%s error: cannot allocate decoded input line.\n", CMDNAME);
+		goto end;
 	}
-	int reallen = B64decode(line, in);
-	if(reallen < 0 || (size_t)reallen > decoded_len) {
-		free(line);
-		fprintf(stderr,"%s error: invalid decoded input line length.\n", CMDNAME);
-		exit(EXIT_FAILURE);
+	int decoded = B64decode(line->bytes, encoded);
+	if(decoded < 0 || (size_t)decoded >= line->capacity) {
+		fprintf(stderr, "%s error: invalid decoded input line length.\n", CMDNAME);
+		goto end;
 	}
-	line[reallen] = 0x0;
-	return(line);
+	line->bytes[decoded] = '\0';
+	ok = true;
+end:
+	zen_memory_zero(encoded, extent);
+	return ok;
 }
 
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
   int ret;
-  zenroom_t *Z;
+  zenroom_t *Z = NULL;
 
 #if !defined(ARCH_WIN)
   struct pollfd fds;
 #endif
 
-  conf[0] = 0x0;
-  script_b64[0] = 0x0;
-  keys_b64[0] = 0x0;
-  data_b64[0] = 0x0;
-  extra_b64[0] = 0x0;
-  context_b64[0] = 0x0;
-
+  struct request_line lines[5] = {0};
+  int exitcode = EXIT_FAILURE;
   int opt;
   const char *short_options = "v";
   while((opt = getopt(argc, argv, short_options)) != -1) {
@@ -159,7 +171,7 @@ int main(int argc, char **argv) {
   if( fgets(conf, MAX_CONFIG, stdin) ) {
 	  if(line_is_truncated(conf)) {
 		  fprintf(stderr,"%s error: conf string out of bounds.\n",CMDNAME);
-		  return EXIT_FAILURE;
+		  goto cleanup;
 	  }
 	  strip_eol(conf);
 	  if(conf[0] != '\0')	{
@@ -168,7 +180,7 @@ int main(int argc, char **argv) {
 		  size_t suffix_len = sizeof(logfmt_json) - 1;
 		  if (cl + suffix_len + 1 > MAX_CONFIG) {
 			  fprintf(stderr,"%s error: conf string out of bounds.\n",CMDNAME);
-			  return EXIT_FAILURE;
+			  goto cleanup;
 		  }
 		  memcpy(conf + cl, logfmt_json, suffix_len + 1);
 	  } else {
@@ -176,14 +188,17 @@ int main(int argc, char **argv) {
 	  }
   } else {
 	  fprintf(stderr, "%s missing conf at line 1: %s\n",CMDNAME,strerror(errno));
-	  return EXIT_FAILURE;
+	  goto cleanup;
   }
 
-  char *script =  line_alloc(script_b64,  sizeof(script_b64));
-  char *keys =    line_alloc(keys_b64,    MAX_FILE);
-  char *data =    line_alloc(data_b64,    MAX_FILE);
-  char *extra =   line_alloc(extra_b64,   MAX_FILE);
-  char *context = line_alloc(context_b64, MAX_FILE);
+  for(size_t i = 0; i < sizeof(lines) / sizeof(*lines); i++) {
+	  if(!read_line(&lines[i], i ? MAX_FILE : SCRIPT_BUFFER_SIZE)) goto cleanup;
+  }
+  const char *script = lines[0].bytes;
+  const char *keys = lines[1].bytes;
+  const char *data = lines[2].bytes;
+  const char *extra = lines[3].bytes;
+  const char *context = lines[4].bytes;
   const char *runtime_context = context;
   const char *sideload_lua = NULL;
   resolve_context_mode(context, &runtime_context, &sideload_lua);
@@ -193,15 +208,11 @@ int main(int argc, char **argv) {
   Z = zen_init_extra(conf, NULL, NULL, NULL, runtime_context);
 #endif
 
+  zen_memory_zero(conf, sizeof(conf));
   if(!Z) {
-	free(keys);
-	free(data);
-	free(extra);
-	free(script);
-	free(context);
 	fprintf(stderr, "\"[!] Initialisation failed\",\n");
-	fprintf(stderr,"\"ZENROOM JSON LOG END\" ]\n");
-	return EXIT_FAILURE;
+	fprintf(stderr, "\"ZENROOM JSON LOG END\" ]\n");
+	goto cleanup;
   }
 
   // call zenroom exec
@@ -210,12 +221,12 @@ int main(int argc, char **argv) {
 #else
   zen_exec_zencode_inputs(Z, script, keys, data, extra, sideload_lua);
 #endif
-  free(keys);
-  free(data);
-  free(extra);
-  free(script);
-  free(context);
-  int exitcode = Z->exitcode;
+  exitcode = Z->exitcode;
+
+cleanup:
+  zen_memory_zero(conf, sizeof(conf));
+  for(size_t i = 0; i < sizeof(lines) / sizeof(*lines); i++)
+	  zen_memory_free(lines[i].bytes, lines[i].capacity);
   zen_teardown(Z);
   return exitcode;
 }

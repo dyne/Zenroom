@@ -55,6 +55,19 @@ zenroom.web.js: ${ZEN_SOURCES} ${luasrc}/liblua.a
 NODE ?= node
 keyring_layout_js ?= ${pwd}/build/Zenroom-keyring-layout.js
 keyring_guard_js ?= ${pwd}/build/Zenroom-keyring-guard.js
+memory_ownership_js ?= ${pwd}/build/Zenroom-memory-ownership.js
+
+.PHONY: check-allocation-ownership
+check-allocation-ownership: ${BUILD_DEPS} ${memory_ownership_js}
+	"${NODE}" -e 'require(process.argv[1])({print: console.log, printErr: console.error}).catch(err => { console.error(err); process.exitCode = 1; })' "${memory_ownership_js}"
+
+${memory_ownership_js}: test/api/memory_ownership.c test/lua/sfpool_regression.lua ${ZEN_SOURCES} ${luasrc}/liblua.a
+	${cc} ${cflags} -c $< -o build/Zenroom-memory-ownership.o
+	${ld} ${cflags} ${ZEN_SOURCES} build/Zenroom-memory-ownership.o -o "$@" ${ldflags} ${ldadd} \
+		-sENVIRONMENT=node -sEXIT_RUNTIME=1 -sINITIAL_MEMORY=16MB -sEXPORTED_FUNCTIONS='["_main"]' \
+		--embed-file 'test/lua/sfpool_regression.lua@/memory_ownership_fixture.lua' \
+		-Wl,--wrap=malloc,--wrap=realloc,--wrap=free \
+		-Wl,--wrap=lua_newstate,--wrap=sys_memory_manager
 
 .PHONY: check-keyring-pool
 check-keyring-pool: ${BUILD_DEPS} zenroom.js ${keyring_layout_js} ${keyring_guard_js}

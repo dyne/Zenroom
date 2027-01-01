@@ -35,6 +35,7 @@
 #include <zen_error.h>
 #include <lua_functions.h>
 #include <zen_octet.h>
+#include <zen_memory.h>
 #include <zen_keyring_guard.h>
 #include <zen_error.h>
 
@@ -325,11 +326,7 @@ static bool qp_guarded_signature(void *context, const unsigned char *key, size_t
 	int result;
 	if(args->algorithm->type == ZEN_KEYRING_MLDSA44) {
 		uint8_t *random = scratch;
-		int sum = 0;
-		if(args->vm->random_external) {
-			for(size_t i = 0; i < 64; i++) sum += args->vm->random_seed[i];
-		}
-		if(!args->vm->random_external || sum) {
+		if(!args->vm->deterministic_signing_seed) {
 			if(zen_rng_fill(args->vm, random, 32) != 0) return false;
 		} else memset(random, 0, 32);
 		const octet *ctx = args->context;
@@ -397,6 +394,7 @@ static int qp_signature_keygen(lua_State *L) {
 	public->len = PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_PUBLICKEYBYTES;
 	private->len = PQCLEAN_DILITHIUM2_CLEAN_CRYPTO_SECRETKEYBYTES;
 end:
+	zen_memory_zero(seed, sizeof(seed));
 	if(failed_msg) {
 		THROW(failed_msg);
 	}
@@ -576,11 +574,14 @@ static int qp_kem_keygen(lua_State *L) {
 	lua_setfield(L, -2, "public");
 
 	zenroom_t *Z = zen_get_context(L);
-	if(zen_rng_fill(Z, coins, sizeof(coins)) != 0)
+	if(zen_rng_fill(Z, coins, sizeof(coins)) != 0) {
+		zen_memory_zero(coins, sizeof(coins));
 		return luaL_error(L, "QP Kyber RNG unavailable");
-	if(PQCLEAN_KYBER512_CLEAN_crypto_kem_keypair_derand((unsigned char*)public->val,
-		(unsigned char*)private->val, coins) != 0)
-		return luaL_error(L, "QP Kyber derand keypair failed");
+	}
+	int status = PQCLEAN_KYBER512_CLEAN_crypto_kem_keypair_derand((unsigned char*)public->val,
+		(unsigned char*)private->val, coins);
+	zen_memory_zero(coins, sizeof(coins));
+	if(status != 0) return luaL_error(L, "QP Kyber derand keypair failed");
 	public->len = PQCLEAN_KYBER512_CLEAN_CRYPTO_PUBLICKEYBYTES;
 	private->len = PQCLEAN_KYBER512_CLEAN_CRYPTO_SECRETKEYBYTES;
 	END(1);
@@ -665,6 +666,7 @@ static int qp_enc(lua_State *L) {
 	ss->len = KYBER_SSBYTES;
 	ct->len = PQCLEAN_KYBER512_CLEAN_CRYPTO_CIPHERTEXTBYTES;
 end:
+	zen_memory_zero(coins, sizeof(coins));
 	o_free(L, pk);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -736,6 +738,21 @@ static mlkem_type _get_mlkem_type(const char *str) {
 	return UNKNOWN;
 }
 
+struct mlkem_operations {
+	size_t public_bytes, private_bytes, ciphertext_bytes;
+	int (*keypair)(uint8_t *, uint8_t *, const uint8_t *);
+	int (*encapsulate)(uint8_t *, uint8_t *, const uint8_t *, const uint8_t *);
+};
+
+static const struct mlkem_operations mlkem_formats[] = {
+	[MLKEM512] = { MLKEM512_PUBLICKEYBYTES, MLKEM512_SECRETKEYBYTES, MLKEM512_CIPHERTEXTBYTES,
+		       mlkem512_keypair_derand, mlkem512_enc_derand },
+	[MLKEM768] = { MLKEM768_PUBLICKEYBYTES, MLKEM768_SECRETKEYBYTES, MLKEM768_CIPHERTEXTBYTES,
+		       mlkem768_keypair_derand, mlkem768_enc_derand },
+	[MLKEM1024] = { MLKEM1024_PUBLICKEYBYTES, MLKEM1024_SECRETKEYBYTES, MLKEM1024_CIPHERTEXTBYTES,
+			mlkem1024_keypair_derand, mlkem1024_enc_derand }
+};
+
 /*** Allow to create a couple (public key, secret key) taking in input two octet of 32 byte length.
 	*The length of the public and secret keys generated depends on the version of MLKEM required. The version 
 	*is passed as third argument of the function. If the third argument is NULL, the function applies MLKEM512. 
@@ -757,71 +774,35 @@ static mlkem_type _get_mlkem_type(const char *str) {
 
 static int mlkem_keygen(lua_State *L) {
 	BEGIN();
-	uint8_t randbytes[64];
-	// random can be passed as argument: two octets of 32 bytes each
-	void *ud;
-	ud = luaL_testudata(L,1,"zenroom.octet");
-	if (ud){
-		octet * rnd = (octet*) ud;
-		SAFE(rnd->len == 32, "Wrong seed size");
-		memcpy(randbytes,rnd->val,32);
-	} else {
-		zenroom_t *Z = zen_get_context(L);
-		SAFE(zen_rng_fill(Z, randbytes, 32) == 0, "Random generator unavailable");
+	const char *variant = lua_tostring(L, 3);
+	mlkem_type type = variant ? _get_mlkem_type(variant) : MLKEM512;
+	SAFE(type != UNKNOWN, "Unknown MLKEM type");
+	const struct mlkem_operations *format = &mlkem_formats[type];
+	const octet *seeds[2] = {luaL_testudata(L, 1, "zenroom.octet"),
+				 luaL_testudata(L, 2, "zenroom.octet")};
+	for(size_t i = 0; i < 2; i++)
+		SAFE(!seeds[i] || seeds[i]->len == 32, "Wrong seed size");
+
+	lua_createtable(L, 0, 2);
+	octet *private = o_new(L, format->private_bytes); SAFE(private, "Could not create private key");
+	lua_setfield(L, -2, "private");
+	octet *public = o_new(L, format->public_bytes); SAFE(public, "Could not create public key");
+	lua_setfield(L, -2, "public");
+	zenroom_t *Z = zen_get_context(L);
+	uint8_t random[64];
+	for(size_t i = 0; i < 2; i++) {
+		uint8_t *part = random + i * 32;
+		if(seeds[i]) memcpy(part, seeds[i]->val, 32);
+		else if(zen_rng_fill(Z, part, 32) != 0) {
+			zen_memory_zero(random, sizeof(random));
+			return luaL_error(L, "Random generator unavailable");
+		}
 	}
-	ud = luaL_testudata(L,2,"zenroom.octet");
-	if (ud){
-		octet * rnd = (octet*) ud;
-		SAFE(rnd->len == 32, "Wrong seed size");
-		memcpy(&randbytes[32],rnd->val,32);
-	} else {
-		zenroom_t *Z = zen_get_context(L);
-		SAFE(zen_rng_fill(Z, randbytes + 32, 32) == 0, "Random generator unavailable");
-	}
-	octet *private, *public;
-	const char *s = lua_tostring(L, 3);
-	if(!s) s = "mlkem512";
-	switch(_get_mlkem_type(s)) {
-	case MLKEM512:
-		lua_createtable(L, 0, 2);
-		private = o_new(L, MLKEM512_SECRETKEYBYTES); SAFE(private, "Could not create private key");
-		lua_setfield(L, -2, "private");
-		public = o_new(L, MLKEM512_PUBLICKEYBYTES); SAFE(public, "Could not create public key");
-		lua_setfield(L, -2, "public");
-		mlkem512_keypair_derand((unsigned char*)public->val,
-								(unsigned char*)private->val,
-								randbytes);
-		public->len = MLKEM512_PUBLICKEYBYTES;
-		private->len = MLKEM512_SECRETKEYBYTES;
-		break;
-	case MLKEM768:
-		lua_createtable(L, 0, 2);
-		private = o_new(L, MLKEM768_SECRETKEYBYTES); SAFE(private, "Could not create private key");
-		lua_setfield(L, -2, "private");
-		public = o_new(L, MLKEM768_PUBLICKEYBYTES); SAFE(public, "Could not create public key");
-		lua_setfield(L, -2, "public");
-		mlkem768_keypair_derand((unsigned char*)public->val,
-								(unsigned char*)private->val,
-								randbytes);
-		public->len = MLKEM768_PUBLICKEYBYTES;
-		private->len = MLKEM768_SECRETKEYBYTES;
-		break;
-	case MLKEM1024:
-		lua_createtable(L, 0, 2);
-		private = o_new(L, MLKEM1024_SECRETKEYBYTES); SAFE(private, "Could not create private key");
-		lua_setfield(L, -2, "private");
-		public = o_new(L, MLKEM1024_PUBLICKEYBYTES); SAFE(public, "Could not create public key");
-		lua_setfield(L, -2, "public");
-		mlkem1024_keypair_derand((unsigned char*)public->val,
-								(unsigned char*)private->val,
-								randbytes);
-		public->len = MLKEM1024_PUBLICKEYBYTES;
-		private->len = MLKEM1024_SECRETKEYBYTES;
-		break;
-	case UNKNOWN:
-	    SAFE(0, "Unknown MLKEM type");
-		break;
-	}
+	int status = format->keypair((uint8_t *)public->val, (uint8_t *)private->val, random);
+	zen_memory_zero(random, sizeof(random));
+	SAFE(status == 0, "Could not create key pair");
+	public->len = format->public_bytes;
+	private->len = format->private_bytes;
 	END(1);
 }
 
@@ -1068,80 +1049,31 @@ end:
  */ 
 static int mlkem_enc(lua_State *L) {
 	BEGIN();
-	uint8_t randbytes[32];
 	char *failed_msg = NULL;
+	uint8_t random[MLKEM_BYTES];
 	const octet *pk = NULL;
-	octet *ss = NULL, *ct = NULL;
+	const char *variant = lua_tostring(L, 3);
+	mlkem_type type = variant ? _get_mlkem_type(variant) : MLKEM512;
+	SAFE_GOTO(type != UNKNOWN, "Unknown MLKEM type");
+	const struct mlkem_operations *format = &mlkem_formats[type];
+	const octet *seed = luaL_testudata(L, 2, "zenroom.octet");
+	SAFE_GOTO(!seed || seed->len == sizeof(random), "Wrong seed size");
 	pk = o_arg(L, 1); SAFE_GOTO(pk, "Could not allocate public key");
-	void *ud = luaL_testudata(L, 2, "zenroom.octet");
-	if (ud){
-		octet *rnd = (octet *) ud;
-		SAFE_GOTO(rnd->len == 32, "Wrong seed size");
-		memcpy(randbytes,rnd->val,32);
-	} else {
-		zenroom_t *Z = zen_get_context(L);
-		SAFE_GOTO(zen_rng_fill(Z, randbytes, sizeof(randbytes)) == 0, "Random generator unavailable");
-	}
-	const char *s = lua_tostring(L, 3);
-	if(!s) s = "mlkem512";
-	switch(_get_mlkem_type(s)) {
-	case MLKEM512:
-		SAFE_GOTO(pk->len == MLKEM512_PUBLICKEYBYTES, "invalid size for public key");
-		lua_createtable(L, 0, 2);
-		ss = o_new(L, MLKEM512_BYTES); SAFE_GOTO(ss, "Could not create kem secret");
-		lua_setfield(L, -2, "secret"); // shared secret
-		ct = o_new(L, MLKEM512_CIPHERTEXTBYTES); SAFE_GOTO(ct, "Could not create kem ciphertext");
-		lua_setfield(L, -2, "cipher");
-		SAFE_GOTO(!mlkem512_enc_derand(
-			(unsigned char*)ct->val,
-			(unsigned char*)ss->val,
-			(unsigned char*)pk->val,
-			randbytes),
-			"Could not encrypt the shared secret"
-		);
-		ss->len = MLKEM512_BYTES;
-		ct->len = MLKEM512_CIPHERTEXTBYTES;
-		break;
-	case MLKEM768:
-		SAFE_GOTO(pk->len == MLKEM768_PUBLICKEYBYTES, "invalid size for public key");
-		lua_createtable(L, 0, 2);
-		ss = o_new(L, MLKEM768_BYTES); SAFE_GOTO(ss, "Could not create kem secret");
-		lua_setfield(L, -2, "secret"); // shared secret
-		ct = o_new(L, MLKEM768_CIPHERTEXTBYTES); SAFE_GOTO(ct, "Could not create kem ciphertext");
-		lua_setfield(L, -2, "cipher");
-		SAFE_GOTO(!mlkem768_enc_derand(
-			(unsigned char*)ct->val,
-			(unsigned char*)ss->val,
-			(unsigned char*)pk->val,
-			randbytes),
-			"Could not encrypt the shared secret"
-		);
-		ss->len = MLKEM768_BYTES;
-		ct->len = MLKEM768_CIPHERTEXTBYTES;
-		break;
-	case MLKEM1024:
-		SAFE_GOTO(pk->len == MLKEM1024_PUBLICKEYBYTES, "invalid size for public key");
-		lua_createtable(L, 0, 2);
-		ss = o_new(L, MLKEM1024_BYTES); SAFE_GOTO(ss, "Could not create kem secret");
-		lua_setfield(L, -2, "secret"); // shared secret
-		ct = o_new(L, MLKEM1024_CIPHERTEXTBYTES); SAFE_GOTO(ct, "Could not create kem ciphertext");
-		lua_setfield(L, -2, "cipher");
-		SAFE_GOTO(!mlkem1024_enc_derand(
-			(unsigned char*)ct->val,
-			(unsigned char*)ss->val,
-			(unsigned char*)pk->val,
-			randbytes),
-			"Could not encrypt the shared secret"
-		);
-		ss->len = MLKEM1024_BYTES;
-		ct->len = MLKEM1024_CIPHERTEXTBYTES;
-		break;
-
-	case UNKNOWN:
-		SAFE_GOTO(0, "Unknown MLKEM type");
-		break;
-	}
+	SAFE_GOTO(pk->len == format->public_bytes, "invalid size for public key");
+	lua_createtable(L, 0, 2);
+	octet *ss = o_new(L, MLKEM_BYTES); SAFE_GOTO(ss, "Could not create kem secret");
+	lua_setfield(L, -2, "secret");
+	octet *ct = o_new(L, format->ciphertext_bytes); SAFE_GOTO(ct, "Could not create kem ciphertext");
+	lua_setfield(L, -2, "cipher");
+	const uint8_t *coins = seed ? (const uint8_t *)seed->val : random;
+	SAFE_GOTO(seed || zen_rng_fill(zen_get_context(L), random, sizeof(random)) == 0,
+		  "Random generator unavailable");
+	SAFE_GOTO(format->encapsulate((uint8_t *)ct->val, (uint8_t *)ss->val,
+				   (const uint8_t *)pk->val, coins) == 0, "Could not encrypt the shared secret");
+	ss->len = MLKEM_BYTES;
+	ct->len = format->ciphertext_bytes;
 end:
+	zen_memory_zero(random, sizeof(random));
 	o_free(L, pk);
 	if(failed_msg) {
 		THROW(failed_msg);
@@ -1434,10 +1366,14 @@ static int ml_dsa_44_keypair(lua_State *L)   {
 	}
 	else {
 		zenroom_t *Z = zen_get_context(L);
-		SAFE(zen_rng_fill(Z, randbytes, sizeof(randbytes)) == 0, "Random generator unavailable");
+		if(zen_rng_fill(Z, randbytes, sizeof(randbytes)) != 0) {
+			zen_memory_zero(randbytes, sizeof(randbytes));
+			return luaL_error(L, "Random generator unavailable");
+		}
 	}
 	pqcrystals_ml_dsa_44_zen_keypair((unsigned char*)public->val,
 						     (unsigned char*)private->val, randbytes);
+	zen_memory_zero(randbytes, sizeof(randbytes));
 	public->len = pqcrystals_ml_dsa_44_PUBLICKEYBYTES;
 	private->len = pqcrystals_ml_dsa_44_SECRETKEYBYTES;
 	END(1);
@@ -1520,26 +1456,18 @@ static int ml_dsa_44_signature(lua_State *L) {
 	uint8_t randbytes[32];
 	char *failed_msg = NULL;
 	const octet *sk = NULL, *m = NULL;
+	const octet *ctx = luaL_testudata(L, 3, "zenroom.octet");
+	SAFE_GOTO(!ctx || ctx->len <= 255, "Invalid size for ctx");
 	sk = o_arg(L, 1); SAFE_GOTO(sk, "Could not allocate secret key");
 	SAFE_GOTO(sk->len == pqcrystals_ml_dsa_44_SECRETKEYBYTES, "Invalid size for secret key");
 	m = o_arg(L, 2); SAFE_GOTO(m, "Could not allocate message");
 	octet *sig = o_new(L, pqcrystals_ml_dsa_44_BYTES); SAFE_GOTO(sig, "Could not create signature");
 	zenroom_t *Z = zen_get_context(L);
-	if(Z->random_external) {
-		int sum = 0;
-		for(int i = 0; i < 64; i++) {
-			sum += Z->random_seed[i];
-		}
-		if(sum == 0) {
-			for(uint8_t i=0;i<32;i++) randbytes[i] = 0;			
-		}
-		else SAFE_GOTO(zen_rng_fill(Z, randbytes, sizeof(randbytes)) == 0, "Random generator unavailable");
-	}
+	if(Z->deterministic_signing_seed)
+		memset(randbytes, 0, sizeof(randbytes));
 	else SAFE_GOTO(zen_rng_fill(Z, randbytes, sizeof(randbytes)) == 0, "Random generator unavailable");
 	
-	void *ud =luaL_testudata(L,3,"zenroom.octet");
-	if (ud){
-		octet * ctx = (octet*) ud; SAFE_GOTO(ctx->len <= 255, "Invalid size for ctx");
+	if(ctx) {
 		SAFE_GOTO(
 			!pqcrystals_ml_dsa_44_zen_signature(
 				(unsigned char *)sig->val,
@@ -1566,6 +1494,7 @@ static int ml_dsa_44_signature(lua_State *L) {
 	}
 
 end:
+	zen_memory_zero(randbytes, sizeof(randbytes));
 	o_free(L, m);
 	o_free(L, sk);
 	if(failed_msg) {

@@ -19,6 +19,7 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include <zen_error.h>
 #include <zen_memory.h>
@@ -37,13 +38,21 @@
  */
 void *sys_memory_manager(void *ud, void *ptr, size_t osize, size_t nsize) {
 	(void)ud;
-	(void)osize;
 	if(nsize == 0) {
-		free(ptr);
+		zen_memory_free(ptr, osize);
 		return NULL;
 	}
-	void *result = realloc(ptr, nsize);
-	if(!result && !ptr)
-		zerror(NULL, "Malloc out of memory, requested %zu B", nsize);
+	if(ptr && nsize == osize) return ptr;
+	/* Keep the old Lua block live until allocation succeeds, then erase it
+	 * before returning it to the allocator. A resize may move the block. */
+	void *result = malloc(nsize);
+	if(!result) {
+		if(!ptr) zerror(NULL, "Malloc out of memory, requested %zu B", nsize);
+		return NULL;
+	}
+	if(ptr) {
+		memcpy(result, ptr, osize < nsize ? osize : nsize);
+		zen_memory_free(ptr, osize);
+	}
 	return result;
 }

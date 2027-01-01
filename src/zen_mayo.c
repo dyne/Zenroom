@@ -1,5 +1,6 @@
 #include <zenroom.h>
 #include <zen_error.h>
+#include <zen_memory.h>
 #include <lua_functions.h>
 #include <zen_octet.h>
 #include <zen_keyring_guard.h>
@@ -143,6 +144,7 @@ static int zen_mayo_sign(lua_State *L) {
 		"Could not sign the message"
 	);
 end:
+	zen_memory_zero(randomizer, sizeof(randomizer));
 	o_free(L, m);
 	o_free(L, sk);
 	if(failed_msg) {
@@ -187,6 +189,7 @@ static int zen_mayo_signed_message(lua_State *L) {
 	memcpy(sig->val + sig->len, m->val, m->len);
 	sig->len += m->len;
 end:
+	zen_memory_zero(randomizer, sizeof(randomizer));
 	o_free(L, m);
 	o_free(L, sk);
 	if(failed_msg) {

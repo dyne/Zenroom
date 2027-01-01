@@ -227,12 +227,14 @@ void zen_add_random(lua_State *L) {
 	lua_pop(L, 1);
 	zenroom_t *Z = NULL;
 	void *_zv; lua_getallocf(L, &_zv); Z = _zv;
-	{ // pre-fill runtime_random
-		// used in
-		register int i;
-		register char *p = Z->runtime_random256;
-		for(i=0;i<PRNG_PREROLL;i++,p++)
-		  if(zen_rng_fill(Z, p, 1) != 0) luaL_error(L, "Random generator unavailable");
+	/* Advance the generator by the established startup draw count. */
+	uint8_t discarded = 0;
+	for(int i = 0; i < PRNG_PREROLL; i++) {
+		if(zen_rng_fill(Z, &discarded, sizeof(discarded)) != 0) {
+			zen_memory_zero(&discarded, sizeof(discarded));
+			luaL_error(L, "Random generator unavailable");
+		}
 	}
+	zen_memory_zero(&discarded, sizeof(discarded));
 
 }

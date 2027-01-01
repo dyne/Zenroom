@@ -309,8 +309,6 @@ static int mdoc_prove(lua_State *L) {
 	pky[0]='0'; pky[1]='x';
 	buf2hex(&pky[2],opky->val,32);
 	pky[64+2] = 0x0;
-	o_free(L,opkx);
-	o_free(L,opky);
 	// MdocProverErrorCode run_mdoc_prover(
 	//     const uint8_t *bcp, size_t bcsz, // circuit data
 	//     const uint8_t *mdoc, size_t mdoc_len, const char *pkx,
@@ -342,6 +340,8 @@ static int mdoc_prove(lua_State *L) {
 	o_free(L,circuit);
 	o_free(L,mdoc);
 	o_free(L,trans);
+	o_free(L,opkx);
+	o_free(L,opky);
 	if(attrs) zfree(attrs);
 	o_free(L,now);
 	if(pkx) zfree(pkx);
@@ -405,8 +405,6 @@ static int mdoc_verify(lua_State *L) {
 	char pky[68]; pky[0]='0'; pky[1]='x';
 	buf2hex(&pky[2],opky->val,32);
 	pky[64+2] = 0x0;
-	o_free(L,opkx);
-	o_free(L,opky);
 	// MdocVerifierErrorCode run_mdoc_verifier(
     // const uint8_t* bcp, size_t bcsz,     // circuit data
     // const char* pkx, const char* pky,   // string rep of public key
@@ -434,6 +432,8 @@ static int mdoc_verify(lua_State *L) {
 	o_free(L,circuit);
 	o_free(L,proof);
 	o_free(L,trans);
+	o_free(L,opkx);
+	o_free(L,opky);
 	o_free(L,doc_type);
 	if(attrs) zfree(attrs);
 	o_free(L,now);

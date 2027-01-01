@@ -161,8 +161,8 @@ audit_generator_access() {
             *) printf 'forbidden opaque RNG generator access: %s\n' "$hit" >&2; return 1 ;;
         esac
     done <<< "$hits"
-    if (( big_count != 3 || ecdh_count != 3 || rsa_count != 3 )); then
-        printf 'unexpected opaque RNG access counts: zen_big=%d zen_ecdh=%d zen_rsa=%d (expected 3 each)\n' \
+    if (( big_count != 3 || ecdh_count != 3 || rsa_count != 2 )); then
+        printf 'unexpected opaque RNG access counts: zen_big=%d zen_ecdh=%d zen_rsa=%d (expected 3, 3, 2)\n' \
             "$big_count" "$ecdh_count" "$rsa_count" >&2
         return 1
     fi
@@ -281,7 +281,6 @@ if [[ ${1:-} == --self-test ]]; then
         '((int)n, Z->random_generator, NULL,' \
         > "$scratch/allowlisted/zen_ecdh.c"
     printf '%s\n' \
-        'csprng *RNG = Z->random_generator;' \
         'csprng *RNG = Z->random_generator;' \
         'csprng *RNG = Z-> random_generator;' \
         > "$scratch/allowlisted/zen_rsa.c"

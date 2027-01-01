@@ -100,6 +100,21 @@ struct zen_init_args {
 	const char *context;
 };
 
+static const char request_heap_slot;
+static const char *const request_heap[] = {"IN", "ACK", "OUT", "CODEC", "CACHE"};
+
+static void save_empty_request_heap(lua_State *L) {
+	const size_t roots = sizeof(request_heap) / sizeof(*request_heap);
+	lua_createtable(L, (int)roots * 2, 0);
+	for(size_t i = 0; i < roots; i++) {
+		lua_pushstring(L, request_heap[i]);
+		lua_rawseti(L, -2, (lua_Integer)(2 * i + 1));
+		lua_getglobal(L, request_heap[i]);
+		lua_rawseti(L, -2, (lua_Integer)(2 * i + 2));
+	}
+	lua_rawsetp(L, LUA_REGISTRYINDEX, &request_heap_slot);
+}
+
 static int zen_init_pmain(lua_State *L) {
 	const struct zen_init_args *args = lua_touserdata(L, 1);
 	lua_pop(L, 1);
@@ -159,6 +174,7 @@ static int zen_init_pmain(lua_State *L) {
 	if(!zen_lua_init(L))
 		return luaL_error(L, "Initialisation of lua scripts failed");
 	zen_keyring_wrap_zencode(L);
+	save_empty_request_heap(L);
 
 	if(Z->logformat == LOG_JSON && luaL_dostring(L, "CONF.debug.format='compact'"))
 		return lua_error(L);
@@ -177,9 +193,10 @@ static int zen_init_pmain(lua_State *L) {
 	octet *seed = o_new(L, RANDOM_SEED_LEN);
 	if(!seed) return luaL_error(L, "Cannot allocate RNGSEED");
 	memcpy(seed->val, Z->random_seed, RANDOM_SEED_LEN);
+	zen_memory_zero(Z->random_seed, sizeof(Z->random_seed));
 	seed->len = RANDOM_SEED_LEN;
 	lua_setglobal(L, "RNGSEED");
-	if(Z->zconf_rngseed[0] != 0x0)
+	if(Z->random_external)
 		act(L, "RNG seed fed by external configuration");
 
 	if(args->data || args->keys || args->extra) zen_keyring_deny_ingress(Z);
@@ -253,8 +270,11 @@ zenroom_t *zen_init_extra(const char *conf, const char *keys, const char *data,
 	// use RNGseed from configuration if present (deterministic mode)
 	if(ZZ->zconf_rngseed[0] != 0x0) {
 		ZZ->random_external = 1;
-		memset(ZZ->random_seed, 0x0, RANDOM_SEED_LEN);
 		hex2buf(ZZ->random_seed, ZZ->zconf_rngseed);
+		int sum = 0;
+		for(size_t i = 0; i < RANDOM_SEED_LEN; i++) sum += ZZ->random_seed[i];
+		ZZ->deterministic_signing_seed = sum == 0;
+		zen_memory_zero(ZZ->zconf_rngseed, sizeof(ZZ->zconf_rngseed));
 	}
 
 	// initialize the random generator
@@ -320,7 +340,7 @@ void zen_teardown(zenroom_t *ZZ) {
 	// Finalizers ran with all keyring references revoked.
 	zen_keyring_pool_release(ZZ);
 	if(ZEN == ZZ) ZEN = NULL;
-	free(ZZ);
+	zen_memory_free(ZZ, sizeof(*ZZ));
 }
 
 struct zen_exec_args {
@@ -331,6 +351,7 @@ struct zen_exec_args {
 	struct zen_keyring_ingress ingress;
 	struct zen_keyring_path_part *route_path;
 	bool zencode;
+	bool guarded;
 	bool reported_stage;
 	lua_Hook hook;
 	int hook_mask;
@@ -704,13 +725,14 @@ static int zen_exec_pmain(lua_State *L) {
 	if(!args) return luaL_error(L, "invalid native execution entry");
 	if(!args->inputs) restore_exec_callbacks(L, args);
 
-	lua_pushglobaltable(L);
-	if(!lua_istable(L, -1)) return luaL_error(L, "invalid runtime globals");
-	lua_pushliteral(L, "CODE");
-	if(args->script && *args->script) lua_pushstring(L, args->script);
-	else lua_pushnil(L);
-	lua_rawset(L, -3);
-	lua_pop(L, 1);
+	if(!args->inputs) {
+		lua_pushglobaltable(L);
+		lua_pushliteral(L, "CODE");
+		if(args->script && *args->script) lua_pushstring(L, args->script);
+		else lua_pushnil(L);
+		lua_rawset(L, -3);
+		lua_pop(L, 1);
+	}
 	if(!args->script || !*args->script) {
 		args->safe_detail = args->script ? "Empty string as script argument" : "NULL string as script argument";
 		return luaL_error(L, "%s", args->safe_detail);
@@ -729,6 +751,7 @@ static int zen_exec_pmain(lua_State *L) {
 		struct zen_keyring_identity identity;
 		if(!zen_keyring_import_ready(zen_get_context(L), &identity))
 			return luaL_error(L, "Guarded Zencode input requires an eligible VM");
+		args->guarded = true;
 		lua_zenheapguard(L, 1);
 		check_ingress_globals(L);
 		ingress_snapshot = lua_gettop(L) + 1;
@@ -777,6 +800,61 @@ static int zen_exec_pmain(lua_State *L) {
 	return 0;
 }
 
+static void empty_request_table(lua_State *L) {
+	lua_pushnil(L);
+	lua_setmetatable(L, -2);
+	lua_pushnil(L);
+	while(lua_next(L, -2)) {
+		lua_pop(L, 1);
+		lua_pushvalue(L, -1);
+		lua_pushnil(L);
+		lua_rawset(L, -4);
+	}
+}
+
+static void discard_request_fields(lua_State *L, const char *const *names, size_t count) {
+	/* Iterate the existing keys so cleanup needs neither new strings nor
+	 * metamethods, even after an allocation failure. */
+	lua_pushnil(L);
+	while(lua_next(L, -2)) {
+		if(lua_type(L, -2) == LUA_TSTRING) {
+			size_t length;
+			const char *key = lua_tolstring(L, -2, &length);
+			for(size_t i = 0; i < count; i++) {
+				if(length != strlen(names[i]) || memcmp(key, names[i], length)) continue;
+				lua_pushvalue(L, -2);
+				lua_pushnil(L);
+				lua_rawset(L, -5);
+				break;
+			}
+		}
+		lua_pop(L, 1);
+	}
+}
+
+static void discard_request_roots(lua_State *L) {
+	static const char *const globals[] = {"WHO", "AST"};
+	static const char *const fields[] = {"TMP", "ITER", "ITER_parse", "ITER_head", "BRANCH",
+					     "branch_condition", "last_valid_statement"};
+	lua_pushglobaltable(L);
+	/* Restore the owned start-up tables, dropping all request roots without
+	 * mutating a table that a prelude may have used as an alias. */
+	lua_rawgetp(L, LUA_REGISTRYINDEX, &request_heap_slot);
+	for(size_t i = 0; i < sizeof(request_heap) / sizeof(*request_heap); i++) {
+		lua_rawgeti(L, -1, (lua_Integer)(2 * i + 1));
+		lua_rawgeti(L, -2, (lua_Integer)(2 * i + 2));
+		empty_request_table(L);
+		lua_rawset(L, -4);
+	}
+	lua_pop(L, 1);
+	discard_request_fields(L, globals, sizeof(globals) / sizeof(*globals));
+	lua_pushliteral(L, "ZEN"); /* The live global owns this interned name. */
+	lua_rawget(L, -2);
+	if(lua_istable(L, -1))
+		discard_request_fields(L, fields, sizeof(fields) / sizeof(*fields));
+	lua_pop(L, 2);
+}
+
 static int zen_exec_protected(zenroom_t *Z, const char *script, bool zencode,
 			      const struct zen_keyring_request_inputs *inputs) {
 	lua_State *L = Z->lua;
@@ -787,8 +865,9 @@ static int zen_exec_protected(zenroom_t *Z, const char *script, bool zencode,
 				      .inputs = inputs, .zencode = zencode };
 	const int top = lua_gettop(L);
 	int status = LUA_ERRMEM;
+	const bool stack_ready = lua_checkstack(L, inputs ? 7 : 1);
 	args.gc_running = lua_gc(L, LUA_GCISRUNNING);
-	if(args.gc_running >= 0 && lua_checkstack(L, 1) && lua_gc(L, LUA_GCSTOP) == 0) {
+	if(args.gc_running >= 0 && stack_ready && lua_gc(L, LUA_GCSTOP) == 0) {
 		args.hook = lua_gethook(L);
 		args.hook_mask = lua_gethookmask(L);
 		args.hook_count = lua_gethookcount(L);
@@ -806,7 +885,10 @@ static int zen_exec_protected(zenroom_t *Z, const char *script, bool zencode,
 	free(args.route_path);
 	zen_keyring_ingress_release(&args.ingress);
 	zen_keyring_request_cleanup(Z);
-	if(inputs) zen_keyring_clear_jwk_state(L);
+	if(inputs) {
+		zen_keyring_clear_jwk_state(L);
+		if(args.guarded) discard_request_roots(L);
+	}
 	if(inputs && args.gc_running >= 0) {
 		lua_sethook(L, args.hook, args.hook_mask, args.hook_count);
 		if(args.gc_running) lua_gc(L, LUA_GCRESTART);

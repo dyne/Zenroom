@@ -70,6 +70,7 @@
 #define STB_C_LEXER_IMPLEMENTATION
 
 #include <zen_error.h>
+#include <zen_memory.h>
 
 #include <stb_c_lexer.h>
 
@@ -192,7 +193,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 	while (stb_c_lexer_get_token(&lex)) {
 		if (lex.token == CLEX_parse_error) {
 			_err("Error parsing configuration token\n");
-			return 0;
+			goto fail;
 		}
 
 		// rather simple finite state machine using zconf enum
@@ -211,7 +212,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 				   !stb_c_lexer_get_token(&lex) || lex.token != CLEX_id ||
 				   strcasecmp(lex.string, "off") != 0) {
 					_err("Invalid guarded export policy: expected keyringexport=off\n");
-					return 0;
+					goto fail;
 				}
 				ZZ->keyring_export_disabled = 1;
 				curconf = NIL;
@@ -223,7 +224,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 			if(pool_field) {
 				if(!parse_pool_field(&lex, pool_field)) {
 					_err("Invalid keyring pool configuration\n");
-					return 0;
+					goto fail;
 				}
 				curconf = NIL;
 				break;
@@ -233,7 +234,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 						       sizeof(ZZ->zconf_rngseed),
 						       lex.string, "rngseed", "hex:",
 						       RANDOM_SEED_LEN * 2)) {
-					return 0;
+					goto fail;
 				}
 				break;
 			}
@@ -241,13 +242,13 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 			  int len = strlen(lex.string);
 			  if( len != 4) { // must be 4 chars
 				_err( "Invalid length of log format: %u (must be 4)\n",len);
-				return 0;
+				goto fail;
 			  }
 			  if(strncasecmp(lex.string, "json", 4) == 0) ZZ->logformat = LOG_JSON;
 			  else if(strncasecmp(lex.string, "text", 4) == 0) ZZ->logformat = LOG_TEXT;
 			  else {
 				_err("Invalid log format: expected text or json\n");
-				return 0;
+				goto fail;
 			  }
 			  break;
 			}
@@ -256,13 +257,13 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 			  if( len != 4 && len != 5) {
 				// must be 4 or 5 chars (full or given)
 				_err( "Invalid scope config string: %u bytes\n",len);
-				return 0;
+				goto fail;
 			  }
 			  if(strncasecmp(lex.string, "full", 4) == 0) ZZ->scope = SCOPE_FULL;
 			  else if(strncasecmp(lex.string, "given", 5) == 0) ZZ->scope = SCOPE_GIVEN;
 			  else {
 				_err("Invalid scope: expected full or given\n");
-				return 0;
+				goto fail;
 			  }
 			  break;
 			}
@@ -271,7 +272,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 							   sizeof(ZZ->str_maxiter),
 							   lex.string, "maxiter",
 							   STR_MAXITER_LEN)) {
-					return 0;
+					goto fail;
 				}
 				break;
 			}
@@ -280,19 +281,19 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 							   sizeof(ZZ->str_maxmem),
 							   lex.string, "maxmem",
 							   STR_MAXMEM_LEN)) {
-					return 0;
+					goto fail;
 				}
 				break;
 			}
 			_err("Unrecognized configuration token\n");
 			curconf = NIL;
-			return 0;
+			goto fail;
 
 		case CLEX_intlit:
 			if(curconf==VERBOSE) { ZZ->debuglevel = lex.int_number; break; }
 			_err( "Invalid integer configuration\n");
 			curconf = NIL;
-			return 0;
+			goto fail;
 
 		default:
 			if(lex.token == ',') { curconf = NIL; break; }
@@ -301,13 +302,18 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 					break; }
 				if(lex.token == '=' && curconf != NIL) break; // OK
 				_err( "%s: Invalid string in configuration: %lu\n", __func__, lex.token);
-				return 0;
+				goto fail;
 			}
 		}
 		if(pool_count) ZZ->sfpool_blocknum = pool_count;
 		if(pool_size) ZZ->sfpool_blocksize = pool_size;
-		return 1;
-	}
+	zen_memory_zero(lexbuf, sizeof(lexbuf));
+	return 1;
+
+fail:
+	zen_memory_zero(lexbuf, sizeof(lexbuf));
+	return 0;
+}
 
 int zen_conf_parse(zenroom_t *ZZ, const char *configuration) {
 	if(!configuration) return 0;

@@ -17,9 +17,10 @@ const conf = `rngseed=hex:${seed},MEMBLOCKNUM = 02, memblocksize = 64 ,verbose=0
 const expected = 'ae5a0eeaccdb66df8d547d3fcbec6c3d'
 const calls = []
 let deny = 0
+let activeModule
 
 crypto.randomFillSync = (buf, offset, size) => {
-  calls.push({ offset, size })
+  calls.push({ offset, size, extent: buf.byteLength, inWasm: buf.buffer === activeModule?.HEAPU8.buffer })
   if (calls.length === deny) throw new Error('test entropy failure')
   return realFill(buf, offset, size)
 }
@@ -28,6 +29,7 @@ async function main () {
   const stdout = []
   const stderr = []
   const vm = await factory({ print: value => stdout.push(value), printErr: value => stderr.push(value) })
+  activeModule = vm
   vm.exec_ok = () => {}
   vm.exec_error = () => {}
   vm.onAbort = () => {}
@@ -126,6 +128,12 @@ async function main () {
   assert.equal(execute(conf, "local alias = ACK; rawset(alias, 'keyring', 42); " +
     "assert(alias.keyring == 42); rawset(alias, 'keyring', nil)"), 0)
   console.log('Node Zencode cutover: protected ingress, output, generic print and host denial passed')
+
+  calls.length = 0
+  assert.equal(execute('memblocknum=2,memblocksize=64,verbose=0', 'assert(#O.random(16) == 16)'), 0)
+  assert.ok(calls.some(({ offset, size, extent, inWasm }) =>
+    offset === 0 && size === 64 && extent === 64 && inWasm))
+  console.log('Node ordinary entropy: filled the owned seed span in WASM directly')
 
   calls.length = 0
   stdout.length = 0

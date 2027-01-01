@@ -305,6 +305,7 @@ const octet* o_arg(lua_State *L, int n) {
 		}
 		// fallback to a string
 		o = o_alloc(L, len);
+		if(!o) return NULL;
 		OCT_jstring(o, (char*)str); // null terminates and updates len
 		return(o);
 	}

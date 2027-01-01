@@ -321,16 +321,20 @@ static int ecdh_pubgen(lua_State *L) {
 	if(zen_keyring_is_ref(L, 1)) return ecdh_guarded_public(L);
 	BEGIN();
 	char *failed_msg = NULL;
+	octet *tmp = NULL;
+	luaL_checkany(L, 1);
+	/* Allocate the result before acquiring a conversion of the key. */
+	octet *pk = o_new(L,ECDH.fieldsize*2 +1); SAFE(pk, "Could not create public key");
 	const octet *sk = o_arg(L, 1); SAFE_GOTO(sk, "Could not allocate secret key");
 	SAFE_GOTO(sk->len <= ECDH.fieldsize, "Invalid argument, ECDH secret key must me at most 32 bytes");
-	octet *tmp = o_new(L, ECDH.fieldsize); SAFE_GOTO(tmp, "Could not create copy of secret key");
+	tmp = o_alloc(L, ECDH.fieldsize); SAFE_GOTO(tmp, "Could not create copy of secret key");
 	OCT_copy(tmp, (octet*)sk);
 	OCT_pad(tmp, ECDH.fieldsize);
-	octet *pk = o_new(L,ECDH.fieldsize*2 +1); SAFE_GOTO(pk, "Could not create public key");
 	// If RNG is NULL then the private key is provided externally in S
 	// otherwise it is generated randomly internally
 	(*ECDH.ECP__KEY_PAIR_GENERATE)(NULL,tmp,pk);
 end:
+	o_free(L, tmp);
 	o_free(L, sk);
 	if(failed_msg) {
 		THROW(failed_msg);

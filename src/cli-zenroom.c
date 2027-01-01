@@ -45,6 +45,7 @@
 #include <repl.h>
 
 #include <zenroom.h>
+#include <zen_memory.h>
 
 #include <sys/types.h>
 #include <unistd.h>
@@ -91,78 +92,65 @@ static size_t isolated_stdout(void *context, const unsigned char *data, size_t s
 
 extern int zen_setenv(lua_State *L, char *key, char *val);
 
-// This function exits the process on failure.
-void load_file(char *dst, FILE *fd) {
-	char *firstline = NULL;
-	unsigned int file_size = 0L;
-	unsigned int offset = 0;
-	size_t bytes = 0;
+static bool load_file(char *dst, size_t *written, FILE *fd) {
+	unsigned int file_size = 0;
+	size_t offset = 0;
+	bool ok = false;
 	if(!fd) {
 		fprintf(stderr, "Error opening %s\n", strerror(errno));
-		exit(1); }
-	if(fd!=stdin) {
-		if(fseek(fd, 0L, SEEK_END)<0) {
-			fprintf(stderr, "fseek(end) error in %s: %s\n", __func__,
-			      strerror(errno));
-			exit(1); }
-		file_size = ftell(fd);
-		if(fseek(fd, 0L, SEEK_SET)<0) {
-			fprintf(stderr, "fseek(start) error in %s: %s\n", __func__,
-			      strerror(errno));
-			exit(1); }
-#ifdef DEBUG
-		fprintf(stderr, "size of file: %u\n", file_size);
-#endif
+		return false;
 	}
-
-	firstline = malloc(MAX_STRING);
-	// skip shebang on firstline
-	if(!fgets(firstline, MAX_STRING, fd)) {
-		if(errno==0) { // file is empty
-			fprintf(stderr, "Error reading, file is empty\n");
-			if(firstline) free(firstline);
-			exit(1); }
-		fprintf(stderr, "Error reading first line: %s\n", strerror(errno));
-		exit(1); }
-	if(firstline[0]=='#' && firstline[1]=='!')
-		fprintf(stderr, "Skipping shebang\n");
-	else {
-		offset+=strlen(firstline);
-		strncpy(dst, firstline, MAX_STRING);
-	}
-
-	size_t chunk;
-	while(1) {
-		chunk = MAX_STRING;
-		if( offset+MAX_STRING>MAX_FILE )
-			chunk = MAX_FILE-offset-1;
-		if(!chunk) {
-			fprintf(stderr, "File too big, truncated at maximum supported size\n");
-			break; }
-		bytes = fread(&dst[offset],1,chunk,fd);
-
-		if(!bytes) {
-			if(feof(fd)) {
-				if((fd!=stdin) && (long)offset!=file_size) {
-					fprintf(stderr, "Incomplete file read (%u of %u bytes)\n",
-					      offset, file_size);
-				} else {
-					fprintf(stderr, "EOF after %u bytes\n",offset);
-				}
- 				dst[offset] = '\0';
-				break;
-			}
-			if(ferror(fd)) {
-				fprintf(stderr, "Error in %s: %s\n", __func__, strerror(errno));
-				fclose(fd);
-				if(firstline) free(firstline);
-				exit(1); }
+	if(fd != stdin) {
+		if(fseek(fd, 0L, SEEK_END) < 0) {
+			fprintf(stderr, "fseek(end) error in %s: %s\n", __func__, strerror(errno));
+			goto end;
 		}
-		offset += bytes;
+		file_size = ftell(fd);
+		if(fseek(fd, 0L, SEEK_SET) < 0) {
+			fprintf(stderr, "fseek(start) error in %s: %s\n", __func__, strerror(errno));
+			goto end;
+		}
 	}
-	if(fd!=stdin) fclose(fd);
-	fprintf(stderr, "loaded file (%u bytes)\n", offset);
-	if(firstline) free(firstline);
+
+	/* Read the first line into the destination so no separate file copy is
+	 * needed. Allow for a malformed first line with an embedded NUL. */
+	*written = MAX_STRING;
+	if(!fgets(dst, MAX_STRING, fd)) {
+		fprintf(stderr, "Error reading first line: %s\n", feof(fd) ? "file is empty" : strerror(errno));
+		goto end;
+	}
+	if(dst[0] == '#' && dst[1] == '!') {
+		fprintf(stderr, "Skipping shebang\n");
+		zen_memory_zero(dst, *written);
+	} else {
+		offset = strlen(dst);
+	}
+
+	while(offset + 1 < MAX_FILE) {
+		size_t remaining = MAX_FILE - offset - 1;
+		size_t chunk = remaining < MAX_STRING ? remaining : MAX_STRING;
+		size_t bytes = fread(dst + offset, 1, chunk, fd);
+		offset += bytes;
+		if(offset + 1 > *written) *written = offset + 1;
+		if(bytes == chunk) continue;
+		if(ferror(fd)) {
+			fprintf(stderr, "Error in %s: %s\n", __func__, strerror(errno));
+			goto end;
+		}
+		if((fd != stdin) && offset != file_size)
+			fprintf(stderr, "Incomplete file read (%zu of %u bytes)\n", offset, file_size);
+		else
+			fprintf(stderr, "EOF after %zu bytes\n", offset);
+		break;
+	}
+	if(offset + 1 == MAX_FILE)
+		fprintf(stderr, "File too big, truncated at maximum supported size\n");
+	dst[offset] = '\0';
+	fprintf(stderr, "loaded file (%zu bytes)\n", offset);
+	ok = true;
+end:
+	if(fd != stdin) fclose(fd);
+	return ok;
 }
 
 struct cli_buffers {
@@ -181,6 +169,7 @@ struct cli_buffers {
 	char *context;
 	char *introspect;
 	char *scriptarg;
+	size_t script_written, side_written, keys_written, data_written, extra_written, context_written;
 };
 
 int cli_alloc_buffers(struct cli_buffers *bufs) {
@@ -202,7 +191,19 @@ int cli_alloc_buffers(struct cli_buffers *bufs) {
 	return(1);
 }
 
+static void cli_wipe_inputs(struct cli_buffers *bufs) {
+	if(bufs->conffile) zen_memory_zero(bufs->conffile, MAX_STRING);
+	if(bufs->scriptarg) zen_memory_zero(bufs->scriptarg, MAX_STRING);
+	zen_memory_zero(bufs->script, bufs->script_written);
+	zen_memory_zero(bufs->sidescript, bufs->side_written);
+	zen_memory_zero(bufs->keys, bufs->keys_written);
+	zen_memory_zero(bufs->data, bufs->data_written);
+	zen_memory_zero(bufs->extra, bufs->extra_written);
+	zen_memory_zero(bufs->context, bufs->context_written);
+}
+
 int cli_free_buffers(struct cli_buffers *bufs) {
+	cli_wipe_inputs(bufs);
 	free(bufs->conffile);
 	free(bufs->scriptfile);
 	free(bufs->sideload);
@@ -230,7 +231,7 @@ int main(int argc, char **argv) {
 
 	struct cli_buffers bufs = {0};
 	struct timespec before = {0}, after = {0};
-	zenroom_t *Z;
+	zenroom_t *Z = NULL;
 	char *conffile;
 	char *keysfile;
 	char *scriptfile;
@@ -288,6 +289,10 @@ int main(int argc, char **argv) {
 	}
 	int pid, status, retval;
 	cli_alloc_buffers(&bufs);
+	if(!bufs.conffile || !bufs.scriptfile || !bufs.sideload || !bufs.keysfile ||
+	   !bufs.datafile || !bufs.extrafile || !bufs.contextfile || !bufs.script ||
+	   !bufs.sidescript || !bufs.keys || !bufs.data || !bufs.extra || !bufs.context ||
+	   !bufs.introspect || !bufs.scriptarg) goto input_error;
 	conffile = bufs.conffile;
 	keysfile = bufs.keysfile;
 	scriptfile = bufs.scriptfile;
@@ -381,22 +386,22 @@ int main(int argc, char **argv) {
 
 	if(keysfile[0]!='\0') {
 		if(verbosity) fprintf(stderr, "reading KEYS from file: %s\n", keysfile);
-		load_file(keys, fopen(keysfile, "r"));
+		if(!load_file(keys, &bufs.keys_written, fopen(keysfile, "r"))) goto input_error;
 	}
 
 	if(datafile[0]!='\0' && verbosity) {
 		if(verbosity) fprintf(stderr, "reading DATA from file: %s\n", datafile);
-		load_file(data, fopen(datafile, "r"));
+		if(!load_file(data, &bufs.data_written, fopen(datafile, "r"))) goto input_error;
 	}
 
 	if(extrafile[0]!='\0' && verbosity) {
 		if(verbosity) fprintf(stderr, "reading EXTRA from file: %s\n", extrafile);
-		load_file(extra, fopen(extrafile, "r"));
+		if(!load_file(extra, &bufs.extra_written, fopen(extrafile, "r"))) goto input_error;
 	}
 
 	if(contextfile[0]!='\0' && verbosity) {
 		if(verbosity) fprintf(stderr, "reading CONTEXT from file: %s\n", contextfile);
-		load_file(context, fopen(contextfile, "r"));
+		if(!load_file(context, &bufs.context_written, fopen(contextfile, "r"))) goto input_error;
 	}
 
 	if(interactive) {
@@ -410,7 +415,7 @@ int main(int argc, char **argv) {
 			context[0]?context:NULL);
 		if(!Z) {
 		  fprintf(stderr, "Internal error in Zenroom initialization\n");
-		  return(EXIT_FAILURE);
+		  goto input_error;
 		}
 
 		lua_State *L = (lua_State*)Z->lua;
@@ -423,7 +428,7 @@ int main(int argc, char **argv) {
 
 		if(sideload[0]!='\0') {
 			fprintf(stderr,"Side loading library: %s\n",sideload);
-			load_file(sidescript, fopen(sideload,"rb"));
+			if(!load_file(sidescript, &bufs.side_written, fopen(sideload,"rb"))) goto input_error;
 			zen_exec_lua(Z, sidescript);
 			if(Z->exitcode!=0)
 				fprintf(stderr,"Side load exit code error: %u\n",Z->exitcode);
@@ -432,7 +437,7 @@ int main(int argc, char **argv) {
 		int res;
 		if(verbosity) fprintf(stderr, "Interactive console, press ctrl-d to quit.\n");
 		res = repl_loop(Z);
-		if(res) zen_teardown(Z); // quits on ctrl-D
+		zen_teardown(Z); // quits on ctrl-D
 		cli_free_buffers(&bufs);
 		return(res);
 	}
@@ -441,8 +446,8 @@ int main(int argc, char **argv) {
 	// Input validation
 	if (valid_input) {
 		int exitcode;
-		if(scriptfile[0]!='\0') load_file(script, fopen(scriptfile, "rb"));
-		else load_file(script, stdin);
+		if(!load_file(script, &bufs.script_written, scriptfile[0] ? fopen(scriptfile, "rb") : stdin))
+			goto input_error;
 		exitcode = zencode_valid_input(script, "scope=given",
 										(keys[0])?keys:NULL,
 										(data[0])?data:NULL,
@@ -514,7 +519,7 @@ int main(int argc, char **argv) {
 
 	if(sideload[0]!='\0') {
 		fprintf(stderr,"Side loading library: %s\n",sideload);
-		load_file(sidescript, fopen(sideload,"rb"));
+		if(!load_file(sidescript, &bufs.side_written, fopen(sideload,"rb"))) goto input_error;
 		if(!zencode) zen_exec_lua(Z, sidescript);
 		// TODO: detect error
 	}
@@ -523,15 +528,16 @@ int main(int argc, char **argv) {
 		////////////////////////////////////
 		// load a file as script and execute
 		if(verbosity) fprintf(stderr, "reading code from file: %s\n", scriptfile);
-		load_file(script, fopen(scriptfile, "rb"));
+		if(!load_file(script, &bufs.script_written, fopen(scriptfile, "rb"))) goto input_error;
 	} else if(scriptarg[0]!='\0') {
 		if(verbosity) fprintf(stderr, "executing script argument\n");
-		snprintf(script,MAX_STRING-1,"%s",scriptarg);
+		snprintf(script, MAX_STRING - 1, "%s", scriptarg);
+		bufs.script_written = strlen(script) + 1;
 	} else {
 		////////////////////////
 		// get another argument from stdin
 		if(verbosity) fprintf(stderr, "reading code from stdin\n");
-		load_file(script, stdin);
+		if(!load_file(script, &bufs.script_written, stdin)) goto input_error;
 		// func(NULL, "%s\n--",script);
 	}
 
@@ -600,6 +606,7 @@ int main(int argc, char **argv) {
 				/* The filter disallows unmapping. Wipe both arenas before
 				 * exit and let the kernel reclaim the child mappings. */
 				zen_keyring_wipe_isolated_child(Z);
+				cli_wipe_inputs(&bufs);
 				zen_rng_clear(Z);
 				if(Z->logformat == LOG_JSON) json_end(Z->lua);
 				fflush(NULL);
@@ -642,6 +649,11 @@ int main(int argc, char **argv) {
 
 	cli_free_buffers(&bufs);
 	return exitcode;
+
+input_error:
+	cli_free_buffers(&bufs);
+	zen_teardown(Z);
+	return EXIT_FAILURE;
 }
 
 #endif // LIBRARY
