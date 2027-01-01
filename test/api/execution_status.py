@@ -2,6 +2,7 @@
 """Exercise the shared execution cases with native Zenroom entry points."""
 
 import argparse
+import atexit
 import base64
 import ctypes
 import json
@@ -142,10 +143,18 @@ def check_unavailable(scratch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--asan-host", action="store_true", help="Python started with the ASan runtime")
     control = parser.add_mutually_exclusive_group()
     control.add_argument("--ignore-status", dest="forced_status", action="store_const", const=0)
     control.add_argument("--flatten-status", dest="forced_status", action="store_const", const=1)
     args = parser.parse_args()
+    if args.asan_host:
+        # The CLI and executors already link their own sanitizer runtimes.
+        os.environ.pop("LD_PRELOAD")
+        # Check after the test releases its objects, before Python tears down.
+        check_leaks = ctypes.CDLL(None).__lsan_do_leak_check
+        check_leaks.restype = None
+        atexit.register(check_leaks)
     cases = {case["name"]: case for case in json.loads(FIXTURES.read_text(encoding="utf-8"))}
     root = args.root.resolve()
     with tempfile.TemporaryDirectory() as directory:

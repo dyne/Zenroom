@@ -180,7 +180,19 @@ EOF
 }
 
 @test "Execution status :: CLI, executors and C buffers agree on shared cases" {
-    python3 "$T/execution_status.py" "$R"
+    if strings "$R/libzenroom.so" | grep -q "__asan_init"; then
+        # ctypes loads the library after Python starts. Load its sanitizer first.
+        local runtime
+        if readelf -d "$R/libzenroom.so" | grep -q 'NEEDED.*libasan\.so'; then
+            runtime=$(gcc -print-file-name=libasan.so)
+        else
+            runtime=$(clang -print-file-name="libclang_rt.asan-$(uname -m).so")
+        fi
+        test -f "$runtime"
+        LD_PRELOAD="$runtime" PYTHONMALLOC=malloc python3 "$T/execution_status.py" "$R" --asan-host
+    else
+        python3 "$T/execution_status.py" "$R"
+    fi
 }
 
 @test "Execution status :: masking failure codes breaks the shared status check" {
