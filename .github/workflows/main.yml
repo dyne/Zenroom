@@ -156,7 +156,7 @@ jobs:
           fetch-depth: 0
       - name: Setup musl toolchain
         id: musl
-        uses: dyne/musl-action@abc4ba007dfe8305b78ca772445db4418090e64f
+        uses: dyne/musl-action@main
         with:
           version: v4.1.0
           target_arch: ${{ matrix.arch }}
@@ -545,7 +545,7 @@ jobs:
           fetch-depth: 0
       - name: Setup musl toolchain
         id: musl
-        uses: dyne/musl-action@abc4ba007dfe8305b78ca772445db4418090e64f
+        uses: dyne/musl-action@main
         with:
           version: v4.1.0
           target_arch: ${{ matrix.arch }}
