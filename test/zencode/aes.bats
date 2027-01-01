@@ -172,7 +172,7 @@ EOF
     plaintext_hex=$(printf '%s' "$plaintext" | od -An -v -tx1 | tr -d '[:space:]')
     jq -nc --arg key "$key_hex" --arg message "$plaintext_hex" \
         '{key: $key, iv: "12153524c0895e81b2c28465", message: $message}' > "$TMP/input.json"
-    sed "/^When /a When debug" "$TMP/encrypt.zen" > "$TMP/debug.zen"
+    awk '{ print } /^When / { print "When debug" }' "$TMP/encrypt.zen" > "$TMP/debug.zen"
     diagnostic_binding 'debug=3' "$TMP/debug.zen" "$TMP/input.json"
     [[ $diagnostic_status == 0 ]]
     jq -e '(.ciphertext | length > 0) and (.tag | length == 32)' "$TMP/stdout" >/dev/null 2>&1

@@ -66,11 +66,11 @@ diagnostic_metadata() {
 diagnostic_binding_request() {
     local conf=$1 script=$2 data=${3:-} prelude=${4:-}
     printf '%s\n' "$conf"
-    base64 -w0 "$script"
+    jq -jRs '@base64' "$script"
     printf '\n\n' # keys
-    if [[ -n $data ]]; then base64 -w0 "$data"; fi
+    if [[ -n $data ]]; then jq -jRs '@base64' "$data"; fi
     printf '\n\n' # extra
-    if [[ -n $prelude ]]; then printf 'lua\n%s' "$prelude" | base64 -w0; fi
+    if [[ -n $prelude ]]; then printf 'lua\n%s' "$prelude" | jq -jRs '@base64'; fi
     printf '\n'
 }
 
