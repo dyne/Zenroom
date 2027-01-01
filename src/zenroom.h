@@ -31,17 +31,18 @@
 /////////////////////////////////////////
 // High-level API: execute Lua or Zencode scripts
 
-// Execute a Lua script and return 0 on success.
-// Output is printed to stdout; error diagnostics to stderr.
+// Execute Lua or Zencode and return 0 on success, otherwise a native error code.
+// Output goes to stdout and diagnostics to stderr. Discard output on failure.
 // In WASM, capture via Module.print / Module.printErr.
 int zenroom_exec(const char *script, const char *conf, const char *keys, const char *data, const char *extra, const char *context);
 
 int zencode_exec(const char *script, const char *conf, const char *keys, const char *data, const char *extra, const char *context);
 
-// Buffer variants: write output to caller-provided buffers instead of
-// stdout/stderr.  Buffers are NULL-terminated on success.  All length
-// arguments are buffer sizes in bytes.  Preferred ABI for embedders
-// and WASM (avoids global print handler races).
+// Buffer variants: write output and execution diagnostics to caller buffers.
+// Non-NULL buffers with nonzero capacity contain NUL-terminated strings on return.
+// Capacities are in bytes and include the terminator. On failure, buffered
+// output is empty. Diagnostics may be incomplete with a small buffer.
+// Diagnostics during VM initialization still use the host's stderr sink.
 int zenroom_exec_tobuf(const char *script, const char *conf, const char *keys, const char *data, const char *extra, const char *context,
                        char *stdout_buf, size_t stdout_len,
                        char *stderr_buf, size_t stderr_len);

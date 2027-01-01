@@ -287,7 +287,6 @@ int main(int argc, char **argv) {
 			return EXIT_FAILURE;
 		}
 	}
-	int pid, status, retval;
 	cli_alloc_buffers(&bufs);
 	if(!bufs.conffile || !bufs.scriptfile || !bufs.sideload || !bufs.keysfile ||
 	   !bufs.datafile || !bufs.extrafile || !bufs.contextfile || !bufs.script ||
@@ -550,22 +549,23 @@ int main(int argc, char **argv) {
 
 #if (defined(ARCH_WIN) || defined(DISABLE_FORK)) || defined(ARCH_CORTEX) || defined(ARCH_BSD)
 	if(zencode)
-		zen_exec_zencode_inputs(Z, script, keys[0] ? keys : NULL, data[0] ? data : NULL,
+		Z->exitcode = zen_exec_zencode_inputs(Z, script, keys[0] ? keys : NULL, data[0] ? data : NULL,
 					extra[0] ? extra : NULL, sideload[0] ? sidescript : NULL);
 	else
-		zen_exec_lua(Z, script);
+		Z->exitcode = zen_exec_lua(Z, script);
 
 #else /* POSIX */
 	if (!use_seccomp) {
 		if(zencode) {
-			zen_exec_zencode_inputs(Z, script, keys[0] ? keys : NULL, data[0] ? data : NULL,
+			Z->exitcode = zen_exec_zencode_inputs(Z, script, keys[0] ? keys : NULL, data[0] ? data : NULL,
 					extra[0] ? extra : NULL, sideload[0] ? sidescript : NULL);
 		} else {
-			zen_exec_lua(Z, script);
+			Z->exitcode = zen_exec_lua(Z, script);
 		}
 	} else {
 		fprintf(stderr, "protected mode (seccomp isolation) activated\n");
-		if (fork() == 0) {
+		pid_t child = fork();
+		if (child == 0) {
 #   ifdef ARCH_LINUX /* LINUX engages SECCOMP. */
 			if (zencode && (signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
 				       !zen_keyring_prepare_isolated_child(Z))) {
@@ -622,18 +622,24 @@ int main(int argc, char **argv) {
 			cli_free_buffers(&bufs);
 			return exitcode;
 		}
-		do {
-			pid = wait(&status);
-		} while(pid == -1);
-
-		if (WIFEXITED(status)) {
-			retval = WEXITSTATUS(status);
-			Z->exitcode = retval;
-			if (retval == 0)
-				if(verbosity) fprintf(stderr, "Execution completed.\n");
-		} else if (WIFSIGNALED(status)) {
-			fprintf(stderr, "Execution interrupted by signal %d.\n", WTERMSIG(status));
-			Z->exitcode = EXIT_FAILURE;
+		Z->exitcode = EXIT_FAILURE;
+		if (child < 0) {
+			fprintf(stderr, "Could not start isolated execution: %s\n", strerror(errno));
+		} else {
+			int status;
+			pid_t waited;
+			do {
+				waited = waitpid(child, &status, 0);
+			} while (waited < 0 && errno == EINTR);
+			if (waited < 0) {
+				fprintf(stderr, "Could not wait for isolated execution: %s\n", strerror(errno));
+			} else if (WIFEXITED(status)) {
+				Z->exitcode = WEXITSTATUS(status);
+				if (Z->exitcode == SUCCESS && verbosity)
+					fprintf(stderr, "Execution completed.\n");
+			} else if (WIFSIGNALED(status)) {
+				fprintf(stderr, "Execution interrupted by signal %d.\n", WTERMSIG(status));
+			}
 		}
 	}
 #endif /* POSIX */

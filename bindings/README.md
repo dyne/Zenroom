@@ -47,9 +47,35 @@ Each line should start directly with the base64 string without any prefix and sh
 
 Empty lines can be a newline (or CRLF) and will be skipped, but should never be omitted: the zencode-exec expects 6 input lines in total, not less, including empty ones, all newline terminated. 
 
-This executes and returns two streams:
-1. `stdout` with the `json` formatted results of the execution
-2. `stderr` with a `json` formatted array as log of events
+### Execution outcomes
+
+The CLI, `lua-exec`, `zencode-exec`, and the C execution APIs report success
+with status zero. Check the status even when stdout contains a result. A Lua
+script can produce no output on success, or write a public prefix before
+failing. The executors reserve stdout for script output. Zencode normally
+writes JSON there. Execution diagnostics go to stderr. The executors request
+JSON logs, but startup and transport errors can produce plain text.
+
+| Outcome | What the caller can rely on |
+|---|---|
+| Success | Status zero. Result output may be empty. Diagnostics can still be present. |
+| Invalid input or VM failure | A nonzero native status and best-effort diagnostics. Keep the underlying status when reporting the error. |
+| Authentication failure | A nonzero status. The failed authenticated decryption emits no plaintext. |
+| Guarded keyring denial or exhaustion | A nonzero status. The denied operation emits no key material. |
+| Runtime unavailable | An error from process launch or library loading. There is no VM status or result. |
+
+Streamed bytes cannot be taken back. A caller that needs an all-or-nothing
+result must hold stdout until the child exits successfully and discard it
+when execution fails. The C `*_exec_tobuf` APIs leave an empty result on
+failure when the output buffer has room for a NUL byte. A write that exceeds
+result capacity raises an execution error. Capacities include the NUL terminator. A small
+diagnostic buffer may omit records, and early VM initialization can report
+through host stderr before execution buffers are attached. A caller owns
+the lifetime of its input, output and diagnostic storage.
+
+The native status does not independently classify all failure reasons.
+Authentication and keyring errors may share the same VM failure code.
+Diagnostics are for people and should only supplement typed host errors.
 
 The log of events is a simple array sorted in chronological order, the nature of the events can be detected by parsing the first 3 chars of each entry (or just the second most significant char):
 - `[*]` is a notification of success
@@ -60,9 +86,21 @@ The log of events is a simple array sorted in chronological order, the nature of
 - `+1 ` and other decimal numbers indicate the Zencode line being executed
 - `-1 ` and other decimal numbers indicate the Zencode line being ignored
 
-It is also worth noting that `zencode-exec` utility will dump the HEAP and TRACE on errors and on debug requests on one single line using JSON format encoded as base64, i.e:
-```
- .  HEAP: (base64 -> json)
- .  TRACE: (base64 -> json)
-```
-This should ease the task of the calling application to show the status of the execution and of the HEAP inside the VM, in case for instance of a debugging session.
+Automatic diagnostics use redacted values and may omit records. Shared
+synthetic cases for host adapters are in
+[`test/fixtures/execution-status.json`](../test/fixtures/execution-status.json).
+
+### Rust errors
+
+`zenroom_exec`, `zencode_exec` and `zencode_exec_extra` return
+`Ok(ZenResult { output, logs })` after the child succeeds and the pipes have
+finished. They return `Err(ZenError::Execution { status, logs })` for a failed
+child, dropping any stdout it produced. The `std::process::ExitStatus` carries
+the child's native code, when one exists. If the child rejects a request while
+its input pipe is still being written, callers receive that child status.
+
+The `Execution` variant now has named fields. Update existing matches on
+`ZenError::Execution(result)` to use `ZenError::Execution { status, logs }`.
+`ZenError::Launch` reports a startup error. `ZenError::Transport` identifies
+the failed pipe operation or wait, and both variants expose the underlying
+I/O error as their source.

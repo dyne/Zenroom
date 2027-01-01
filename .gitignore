@@ -24,6 +24,7 @@ src/zen_ecp_factory.h
 
 # generated test files
 test/**/*.json
+!test/fixtures/execution-status.json
 test/**/*.zen
 
 # build targets in zenroom

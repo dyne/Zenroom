@@ -1,0 +1,97 @@
+[
+  {
+    "name": "lua-output",
+    "language": "lua",
+    "script": "print('public-result')",
+    "status": 0,
+    "stdout": "public-result\n"
+  },
+  {
+    "name": "lua-empty-output",
+    "language": "lua",
+    "script": "local value = 42",
+    "status": 0,
+    "stdout": ""
+  },
+  {
+    "name": "lua-invalid-config",
+    "language": "lua",
+    "script": "print('unreachable-output')",
+    "conf": "logfmt=invalid_config_marker",
+    "status": 1,
+    "buffer_status": 4,
+    "stdout": "",
+    "diagnostic": "Error parsing configuration",
+    "forbidden": ["invalid_config_marker", "unreachable-output"]
+  },
+  {
+    "name": "lua-syntax-error",
+    "language": "lua",
+    "script": "local syntax_marker = ",
+    "status": 1,
+    "stdout": "",
+    "diagnostic": "Lua syntax error",
+    "forbidden": ["syntax_marker"]
+  },
+  {
+    "name": "lua-output-before-error",
+    "language": "lua",
+    "script": "print('public-prefix')\nerror('private-runtime-marker')",
+    "status": 1,
+    "stdout": "public-prefix\n",
+    "buffer_stdout": "",
+    "diagnostic": "Lua script error",
+    "forbidden": ["private-runtime-marker"]
+  },
+  {
+    "name": "zencode-output",
+    "language": "zencode",
+    "script": "Given nothing\nThen print the string 'public result'",
+    "status": 0,
+    "stdout": "{\"output\":[\"public_result\"]}\n"
+  },
+  {
+    "name": "zencode-invalid-statement",
+    "language": "zencode",
+    "script": "Given nothing\nWhen deliberately unregistered statement",
+    "status": 1,
+    "stdout": "",
+    "diagnostic": "Zencode parser error",
+    "forbidden": ["deliberately unregistered statement"]
+  },
+  {
+    "name": "zencode-gcm-authentication",
+    "language": "zencode",
+    "script": "Scenario 'aes'\nGiven I have a 'hex' named 'key'\nGiven I have a 'hex' named 'iv'\nGiven I have a 'hex' named 'ciphertext'\nGiven I have a 'hex' named 'tag'\nWhen I decrypt 'ciphertext' with AES GCM using key 'key' and IV 'iv' and tag 'tag'\nThen print the 'plaintext' as 'hex'",
+    "data": {
+      "key": "00000000000000000000000000000000",
+      "iv": "000000000000000000000000",
+      "ciphertext": "0388dace60b6a392f328c2b971b2fe78",
+      "tag": "aa6e47d42cec13bdf53a67b21257bddf"
+    },
+    "status": 1,
+    "stdout": "",
+    "diagnostic": "AES-GCM authentication failed",
+    "forbidden": ["00000000000000000000000000000000"]
+  },
+  {
+    "name": "zencode-keyring-export-denied",
+    "language": "zencode",
+    "script": "Scenario ecdh\nGiven nothing\nWhen I create the ecdh key\nThen print 'keyring'",
+    "conf": "keyringexport=off",
+    "status": 1,
+    "stdout": "",
+    "diagnostic": "Guarded keyring export failed",
+    "forbidden": ["\"keyring\":{", "\"ecdh\":\""]
+  },
+  {
+    "name": "lua-distinct-exit-code",
+    "language": "lua",
+    "script": "print('public-prefix')\nexitcode(7)\nerror('private-runtime-marker')",
+    "status": 7,
+    "stdout": "public-prefix\n",
+    "buffer_stdout": "",
+    "diagnostic": "Lua script error",
+    "forbidden": ["private-runtime-marker"]
+  }
+]

@@ -217,12 +217,10 @@ int main(int argc, char **argv) {
 
   // call zenroom exec
 #if defined(LUA_EXEC)
-  zen_exec_lua(Z, script);
+  exitcode = zen_exec_lua(Z, script);
 #else
-  zen_exec_zencode_inputs(Z, script, keys, data, extra, sideload_lua);
+  exitcode = zen_exec_zencode_inputs(Z, script, keys, data, extra, sideload_lua);
 #endif
-  exitcode = Z->exitcode;
-
 cleanup:
   zen_memory_zero(conf, sizeof(conf));
   for(size_t i = 0; i < sizeof(lines) / sizeof(*lines); i++)
