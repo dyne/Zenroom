@@ -1,4 +1,4 @@
-/* Linux link-time probes for the actual VM and octet allocators. */
+/* Link-time probes for the actual VM and octet allocators. */
 #undef NDEBUG
 #include <assert.h>
 #include <errno.h>
@@ -6,9 +6,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <zen_big.h>
+#include <zen_hash.h>
 #include <zen_octet.h>
 #include <zen_keyring_ingress.h>
 #include <zenroom.h>
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
 
 void *__real_malloc(size_t size);
 void *__real_realloc(void *ptr, size_t size);
@@ -28,19 +33,29 @@ static size_t live;
 static uintptr_t allocator_owner;
 static int observe_heap;
 static size_t fail_heap_size;
-static int fail_realloc;
+static size_t fail_lua_size;
 static unsigned int releases;
 static unsigned int requests;
 static unsigned int fail_after;
 static unsigned int rejected;
-static unsigned int resized;
 static unsigned int states_created;
 static size_t expect_heap_size;
+static size_t expect_wipe_size;
 static int reject_encoding;
 static size_t ingress_buffer_size;
 static bool trace_ingress;
+static bool observe_seed_context;
+static const zenroom_t *seed_context;
+static unsigned int seed_context_releases;
 static const char decoded_marker[] = "SYNTHETIC_L6_INGRESS_BYTES";
 static const char encoded_marker[] = "U1lOVEhFVElDX0w2X0lOR1JFU1NfQllURVM=";
+
+static bool has_data(const void *payload, size_t size) {
+	const unsigned char *p = payload;
+	for(size_t i = 0; i < size; i++)
+		if(p[i]) return true;
+	return false;
+}
 
 static void check_ingress_allocation(const void *ptr, size_t size) {
 	const unsigned char *bytes = ptr;
@@ -60,16 +75,25 @@ static void record_allocation(void *ptr, size_t size) {
 	if(!ptr || (!allocator_owner && !observe_heap)) return;
 	assert(live < sizeof(allocations) / sizeof(*allocations));
 	size_t wipe = 0;
-	if(!allocator_owner && size == expect_heap_size) {
+	if(!allocator_owner && expect_heap_size && size == expect_heap_size) {
 		expect_heap_size = 0;
-		wipe = size;
+		wipe = expect_wipe_size ? expect_wipe_size : size;
+		expect_wipe_size = 0;
+		assert(wipe <= size);
 		memset(ptr, 'X', size);
 		if(reject_encoding) fail_after = requests + 1;
 	}
-	allocations[live++] = (struct allocation){ ptr, size, allocator_owner, wipe };
+	allocations[live++] = (struct allocation){
+		.ptr = ptr, .size = size, .owner = allocator_owner, .wipe = wipe
+	};
 }
 
 void *__wrap_malloc(size_t size) {
+	if(allocator_owner && fail_lua_size && size == fail_lua_size) {
+		fail_lua_size = 0;
+		errno = ENOMEM;
+		return NULL;
+	}
 	if(!allocator_owner && size && size == fail_heap_size) {
 		fail_heap_size = 0;
 		errno = ENOMEM;
@@ -87,17 +111,12 @@ void *__wrap_malloc(size_t size) {
 void *__wrap_realloc(void *ptr, size_t size) {
 	size_t i = find_allocation(ptr);
 	if(trace_ingress && i < live) check_ingress_allocation(ptr, allocations[i].size);
-	if(fail_realloc && allocator_owner && ptr) {
-		fail_realloc = 0;
-		errno = ENOMEM;
-		return NULL;
-	}
+	assert(!allocator_owner);
 	void *result = __real_realloc(ptr, size);
 	if(result && i < live) {
 		assert(!allocations[i].wipe && size);
 		allocations[i].ptr = result;
 		allocations[i].size = size;
-		resized++;
 	} else if(i == live) {
 		record_allocation(result, size);
 	}
@@ -105,6 +124,12 @@ void *__wrap_realloc(void *ptr, size_t size) {
 }
 
 void __wrap_free(void *ptr) {
+	if(ptr && ptr == seed_context) {
+		assert(!has_data(seed_context->random_seed, sizeof(seed_context->random_seed)));
+		assert(!has_data(seed_context->zconf_rngseed, sizeof(seed_context->zconf_rngseed)));
+		seed_context = NULL;
+		seed_context_releases++;
+	}
 	size_t i = find_allocation(ptr);
 	if(i < live) {
 		struct allocation entry = allocations[i];
@@ -116,12 +141,17 @@ void __wrap_free(void *ptr) {
 				assert(p[n] == 0);
 			releases++;
 		}
+		if(entry.owner) assert(!has_data(ptr, entry.size));
 		allocations[i] = allocations[--live];
 	}
 	__real_free(ptr);
 }
 
 lua_State *__wrap_lua_newstate(lua_Alloc alloc, void *ud) {
+	if(observe_seed_context) {
+		observe_seed_context = false;
+		seed_context = ud;
+	}
 	lua_State *L = __real_lua_newstate(alloc, ud);
 	if(L) states_created++;
 	return L;
@@ -188,15 +218,14 @@ static void check_reallocation(zenroom_t *Z) {
 	char *buf = alloc(ud, NULL, 0, 16);
 	assert(buf);
 	memset(buf, 'R', 16);
-	fail_realloc = 1;
-	assert(!alloc(ud, buf, 16, 1024) && !fail_realloc);
+	fail_lua_size = 1024;
+	assert(!alloc(ud, buf, 16, 1024) && !fail_lua_size);
 	assert(buf[15] == 'R');
 	buf = alloc(ud, buf, 16, 1024);
 	assert(buf && buf[15] == 'R');
 	buf = alloc(ud, buf, 1024, 8);
 	assert(buf && buf[7] == 'R');
 	assert(!alloc(ud, buf, 8, 0));
-	assert(resized >= 2);
 }
 
 static void check_encoding(lua_State *L, const char *script, size_t capacity,
@@ -228,6 +257,207 @@ static void check_mnemonic(lua_State *L) {
 	fail_heap_size = 64 + 0x0f;
 	assert(lua_pcall(L, 0, 1, 0) != LUA_OK && !fail_heap_size);
 	lua_pop(L, 1);
+}
+
+static void check_clear_on_release(const void *payload, size_t size) {
+	size_t i = find_allocation(payload);
+	assert(i < live && !allocations[i].owner && allocations[i].size >= size);
+	assert(has_data(payload, size));
+	allocations[i].wipe = size;
+}
+
+static void check_big_hash_release(lua_State *L) {
+	observe_heap = 1;
+	unsigned int before = releases;
+
+	assert(luaL_dostring(L, "return BIG.new(O.from_hex('a7a7a7a7'))") == LUA_OK);
+	big *n = luaL_checkudata(L, -1, "zenroom.big");
+	check_clear_on_release(n->val, sizeof(BIG));
+	lua_pop(L, 1);
+	lua_gc(L, LUA_GCCOLLECT);
+	assert(releases == before + 1);
+
+	n = big_new(L);
+	assert(n && big_init(L, n) > 0);
+	memset(n->val, 0xA7, sizeof(BIG));
+	check_clear_on_release(n->val, sizeof(BIG));
+	chunk *original = n->val;
+	fail_heap_size = sizeof(DBIG);
+	assert(!dbig_init(L, n) && !fail_heap_size);
+	assert(n->val == original && !n->dval && has_data(n->val, sizeof(BIG)));
+	assert(dbig_init(L, n) > 0 && releases == before + 2);
+	memset(n->dval, 0xA7, sizeof(DBIG));
+	check_clear_on_release(n->dval, sizeof(DBIG));
+	lua_pop(L, 1);
+	lua_gc(L, LUA_GCCOLLECT);
+	assert(releases == before + 3);
+
+	assert(luaL_dostring(L,
+		"local h = HASH.new('sha256'); h:feed(O.from_string('lifetime-marker')); return h") == LUA_OK);
+	hash *h = luaL_checkudata(L, -1, "zenroom.hash");
+	check_clear_on_release(h->sha256, sizeof(*h->sha256));
+	lua_pop(L, 1);
+	lua_gc(L, LUA_GCCOLLECT);
+	assert(releases == before + 4);
+
+	observe_heap = 0;
+	puts("allocation ownership: BIG, DBIG and HASH payloads cleared before release");
+}
+
+static void check_gcm_release(lua_State *L) {
+	static const char setup[] =
+		"local aes = AES.new('AES-GCM'); local key = O.zero(16); local iv = O.zero(12); "
+		"local message = O.from_string(string.rep('p',73)); local c, tag = aes:encrypt(key,message,iv); ";
+	char code[512];
+	int count = snprintf(code, sizeof(code), "%s%s", setup,
+		"return function() assert(aes:decrypt(key,c,iv,tag) == message) end");
+	assert(count > 0 && (size_t)count < sizeof(code));
+	check_encoding(L, code, 73, 0);
+
+	count = snprintf(code, sizeof(code), "%s%s", setup,
+		"local wrong = O.zero(16); assert(wrong ~= tag); "
+		"return function() assert(not pcall(aes.decrypt,aes,key,c,iv,wrong)) end");
+	assert(count > 0 && (size_t)count < sizeof(code));
+	check_encoding(L, code, 73, 0);
+	puts("allocation ownership: GCM provisional plaintext cleared on success and authentication failure");
+}
+
+static void check_pbkdf2_lifetime(lua_State *L) {
+	const char *const attempts[] = {
+		"return function() return HASH.new():pbkdf2(string.rep('K',19),"
+		"{salt=string.rep('S',29),iterations=2,length=32}) end",
+		"return function() return HASH.new():pbkdf2(string.rep('K',19),"
+		"{salt=string.rep('S',29),iterations='bad',length=32}) end"
+	};
+	const size_t spans[] = {29 + 4, 19, 29};
+	for(size_t i = 0; i < sizeof(spans) / sizeof(*spans); i++) {
+		assert(luaL_dostring(L, attempts[i == 1]) == LUA_OK);
+		observe_heap = 1;
+		expect_heap_size = spans[i] + 0x0f;
+		expect_wipe_size = spans[i];
+		reject_encoding = i == 2;
+		unsigned int before = releases;
+		int status = lua_pcall(L, 0, 1, 0);
+		fail_after = 0;
+		reject_encoding = 0;
+		observe_heap = 0;
+		assert((status == LUA_OK) == (i == 0));
+		assert(!expect_heap_size && !expect_wipe_size && releases == before + 1);
+		lua_pop(L, 1);
+	}
+	puts("allocation ownership: PBKDF2 salt scratch and converted inputs cleared after normal and non-local exits");
+}
+
+static void check_ecdh_conversion(lua_State *L) {
+	assert(luaL_dostring(L,
+		"local key = string.rep('E',19); return function() return ECDH.pubgen(key) end") == LUA_OK);
+	observe_heap = 1;
+	expect_heap_size = 19 + 0x0f;
+	expect_wipe_size = 19;
+	unsigned int before = releases;
+	assert(lua_pcall(L, 0, 1, 0) == LUA_OK);
+	assert(!expect_heap_size && !expect_wipe_size && releases == before + 1);
+	observe_heap = 0;
+	lua_pop(L, 1);
+	puts("allocation ownership: ordinary ECDH conversion cleared after public derivation");
+}
+
+#if defined(ZEN_TEST_WIPE_OBSERVER)
+static const char *observed_owner;
+static size_t observed_size;
+static unsigned int observed_wipes;
+
+void zen_test_wiped(const void *buffer, size_t size, const char *owner) {
+	if(!observed_owner || observed_size != size || strcmp(owner, observed_owner)) return;
+	assert(!has_data(buffer, size));
+	observed_wipes++;
+}
+
+static void check_stack_workspaces(lua_State *L) {
+	observed_owner = "api_rng_setup";
+	observed_size = RANDOM_SEED_LEN;
+	char output[130], diagnostics[256];
+	assert(zenroom_sign_keygen_tobuf("eddsa", NULL, output, sizeof(output),
+					diagnostics, sizeof(diagnostics)) == SUCCESS);
+	assert(observed_wipes == 1);
+
+	observed_owner = "p256_sign";
+	observed_size = sizeof(hash256);
+	assert(luaL_dostring(L, "local P = require'es256'; "
+			      "assert(P.sign(P.keygen(),O.from_string('synthetic')))") == LUA_OK);
+	assert(observed_wipes == 2);
+
+	observed_owner = "ml_dsa_44_keypair";
+	observed_size = 32;
+	assert(luaL_dostring(L, "assert(require'qp'.mldsa44_keypair(O.zero(32)).public)") == LUA_OK);
+	assert(observed_wipes == 3);
+	observed_owner = NULL;
+	memset(output, 0, sizeof(output));
+	puts("allocation ownership: signing seed, P-256 hash context and ML-DSA randomness wiped at last use");
+}
+#endif
+
+static void check_ordinary_projection_release(zenroom_t *Z) {
+	static const char data[] = "{\"payload\":\"ordinary fixture bytes\"}";
+	static const char success[] = "Given I have a 'string' named 'payload'";
+	static const char failure[] = "Given I have a 'string' named 'payload'\nThen print 'missing'";
+	const unsigned int before = releases;
+
+	observe_heap = 1;
+	expect_heap_size = (sizeof(data) - 1) * 2 + 1;
+	assert(zen_exec_zencode_inputs(Z, success, NULL, data, NULL, NULL) == SUCCESS);
+	assert(!expect_heap_size && releases == before + 1);
+	expect_heap_size = (sizeof(data) - 1) * 2 + 1;
+	assert(zen_exec_zencode_inputs(Z, failure, NULL, data, NULL, NULL) != SUCCESS);
+	assert(!expect_heap_size && releases == before + 2);
+	static const char partial[] = "{\"payload\":\"partly rendered fixture\",\"bad\":}";
+	expect_heap_size = (sizeof(partial) - 1) * 2 + 1;
+	assert(zen_exec_zencode_inputs(Z, success, NULL, partial, NULL, NULL) != SUCCESS);
+	assert(!expect_heap_size && releases == before + 3);
+	observe_heap = 0;
+	puts("allocation ownership: ordinary input projection cleared before release");
+}
+
+static void check_signing_input_release(void) {
+	static const char key[] =
+		"a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7";
+	char output[130], diagnostics[256];
+	const unsigned int before = releases;
+	observe_heap = 1;
+	expect_heap_size = (sizeof(key) - 1) / 2;
+	assert(zenroom_sign_pubgen_tobuf("eddsa", key, output, sizeof(output),
+					diagnostics, sizeof(diagnostics)) == SUCCESS);
+	assert(!expect_heap_size && releases == before + 1);
+	expect_heap_size = (sizeof(key) - 1) / 2;
+	assert(zenroom_sign_pubgen_tobuf("eddsa", key, output, 1,
+					diagnostics, sizeof(diagnostics)) != SUCCESS);
+	assert(!expect_heap_size && releases == before + 2 && !live);
+	observe_heap = 0;
+	puts("allocation ownership: EdDSA decoded key cleared before release");
+}
+
+static void check_vm_seed_release(void) {
+	static const char conf[] = "verbose=0,rngseed=hex:"
+		"a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+		"a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7";
+	const unsigned int before = seed_context_releases;
+	observe_heap = 1;
+	observe_seed_context = true;
+	zenroom_t *Z = zen_init(conf, NULL, NULL);
+	assert(Z && Z == seed_context);
+	assert(!has_data(Z->random_seed, sizeof(Z->random_seed)));
+	assert(!has_data(Z->zconf_rngseed, sizeof(Z->zconf_rngseed)));
+	zen_teardown(Z);
+	assert(!seed_context && seed_context_releases == before + 1);
+
+	observe_seed_context = true;
+	fail_after = requests + 1;
+	assert(!zen_init(conf, NULL, NULL));
+	fail_after = 0;
+	assert(!observe_seed_context && !seed_context && seed_context_releases == before + 2);
+	observe_heap = 0;
+	assert(!live);
+	puts("allocation ownership: encoded and decoded VM seeds cleared at close and failed startup");
 }
 
 static void run_fixture(zenroom_t *Z, const char *path) {
@@ -400,7 +630,15 @@ static void check_keyring_ingress_allocation(void) {
 }
 
 int main(int argc, char **argv) {
+#if defined(__EMSCRIPTEN__)
+	(void)argc;
+	(void)argv;
+	const char *fixture_path = "/memory_ownership_fixture.lua";
+	EM_ASM({ Module.exec_ok = Module.exec_error = Module.onAbort = () => {}; });
+#else
 	assert(argc == 2);
+	const char *fixture_path = argv[1];
+#endif
 	const char *conf = "memblocknum=1,memblocksize=64,verbose=0";
 	assert(!zen_init("invalid", NULL, NULL));
 	assert(!live);
@@ -437,15 +675,25 @@ int main(int argc, char **argv) {
 	check_encoding(first->lua, "local o = O.zero(40); return function() return o:base64() end",
 		       67, 1);
 	check_mnemonic(first->lua);
+	check_big_hash_release(first->lua);
+	check_gcm_release(first->lua);
+	check_pbkdf2_lifetime(first->lua);
+	check_ecdh_conversion(first->lua);
+#if defined(ZEN_TEST_WIPE_OBSERVER)
+	check_stack_workspaces(first->lua);
+#endif
 	puts("allocation ownership: temporary encodings cleared on success and failure");
-	run_fixture(first, argv[1]);
+	check_ordinary_projection_release(first);
+	run_fixture(first, fixture_path);
 	zenroom_t *second = zen_init(conf, NULL, NULL);
 	assert(second);
-	run_fixture(first, argv[1]);
+	run_fixture(first, fixture_path);
 	unsigned int before = releases;
 	zen_teardown(second);
 	zen_teardown(first);
 	assert(releases == before + 2 && !live);
+	check_vm_seed_release();
+	check_signing_input_release();
 	check_keyring_ingress_allocation();
 	puts("allocation ownership: startup, grow, shrink, failure, GC, reuse and close passed");
 	return 0;

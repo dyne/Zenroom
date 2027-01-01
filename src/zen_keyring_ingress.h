@@ -41,6 +41,7 @@ struct zen_keyring_route {
 
 struct zen_keyring_ingress {
 	char *ordinary[ZEN_INPUT_COUNT];
+	size_t ordinary_capacity[ZEN_INPUT_COUNT];
 	unsigned int present;
 	unsigned int active;
 	bool redacted;

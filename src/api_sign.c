@@ -33,6 +33,7 @@
 #endif
 
 #include <zen_error.h>
+#include <zen_memory.h>
 #include <zenroom.h>
 #include <encoding.h>
 #include <mutt_sprintf.h>
@@ -40,11 +41,6 @@
 #include <ed25519.h>
 #define RANDOM_SEED_LEN 64
 #define MAX_KEY_BUF 12288
-
-static void api_zeroize(void *buffer, size_t len) {
-	volatile uint8_t *out = buffer;
-	while(len--) *out++ = 0;
-}
 
 static int api_rng_setup(zenroom_t *context, const char *hexseed) {
 	uint8_t tseed[RANDOM_SEED_LEN];
@@ -54,18 +50,21 @@ static int api_rng_setup(zenroom_t *context, const char *hexseed) {
 		int seedlen = strlen(hexseed);
 		if(seedlen!=128) {
 			_err("%s : seed is not 64 bytes long (128 chars in hex): %u",__func__,seedlen);
-			api_zeroize(tseed, sizeof(tseed));
+			zen_memory_zero(tseed, sizeof(tseed));
 			return -1;
 		}
-		hex2buf((char*)tseed, hexseed);
+		if(hex2buf((char*)tseed, hexseed) < 0) {
+			zen_memory_zero(tseed, sizeof(tseed));
+			return -1;
+		}
 	} else {
 		if(zen_entropy_fill(tseed, sizeof(tseed)) != 0) {
-			api_zeroize(tseed, sizeof(tseed));
+			zen_memory_zero(tseed, sizeof(tseed));
 			return -1;
 		}
 	}
 	result = zen_rng_init(context, tseed, sizeof(tseed));
-	api_zeroize(tseed, sizeof(tseed));
+	zen_memory_zero(tseed, sizeof(tseed));
 	return result;
 }
 
@@ -147,7 +146,7 @@ static char* hex2buf_alloc(const char *name, const char *hex, size_t *size) {
 		return NULL;
 	}
 	if(hex2buf(out,hex) < 0) {
-		free(out);
+		zen_memory_free(out, hexlen);
 		_err("api_sign %s :: invalid hexadecimal input", name);
 		return NULL;
 	};
@@ -180,19 +179,20 @@ static int api_is_valid_hex(const char *hex, const char *label,
 	return 0;
 }
 
-static int api_run_sign_script(const char *script,
+static int api_run_sign_script(const char *script, const char *keys,
+							   const char *data, const char *extra,
 							   char *stdout_buf, size_t stdout_len,
 							   char *stderr_buf, size_t stderr_len) {
 	if (stderr_buf && stderr_len > 0) {
 		stderr_buf[0] = 0x0;
 	}
-	return zenroom_exec_tobuf(script, NULL, "{}", NULL, NULL, NULL,
+	return zenroom_exec_tobuf(script, NULL, keys, data, extra, NULL,
 							  stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 static int api_sign_print_result(int res,
-								 const char *stdout_buf,
-								 const char *stderr_buf) {
+								 char *stdout_buf, size_t stdout_len,
+								 char *stderr_buf, size_t stderr_len) {
 	if (res == OK()) {
 		if (stdout_buf[0]) {
 			_out("%s", stdout_buf);
@@ -202,6 +202,8 @@ static int api_sign_print_result(int res,
 			_err("%s", stderr_buf);
 		}
 	}
+	zen_memory_zero(stdout_buf, stdout_len);
+	zen_memory_zero(stderr_buf, stderr_len);
 	return res;
 }
 
@@ -210,81 +212,65 @@ static int api_sign_print_result(int res,
 static int api_sign_keygen_p256_tobuf(const char *seed_hex,
 									  char *stdout_buf, size_t stdout_len,
 									  char *stderr_buf, size_t stderr_len) {
-	char script[256];
-	if (seed_hex) {
-		snprintf(script, sizeof(script),
-				 "local P256 = require'es256'\n"
-				 "local sk = P256.keygen()\n"
-				 "print(sk:hex())");
-	} else {
-		snprintf(script, sizeof(script),
-				 "local P256 = require'es256'\n"
-				 "local sk = P256.keygen()\n"
-				 "print(sk:hex())");
-	}
-	return api_run_sign_script(script, stdout_buf, stdout_len,
-							   stderr_buf, stderr_len);
+	(void)seed_hex;
+	static const char script[] =
+		"local P256 = require'es256'\n"
+		"local sk = P256.keygen()\n"
+		"print(sk:hex())";
+	return api_run_sign_script(script, NULL, NULL, NULL,
+						   stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 static int api_sign_pubgen_p256_tobuf(const char *key_hex,
 									  char *stdout_buf, size_t stdout_len,
 									  char *stderr_buf, size_t stderr_len) {
-	char script[320];
-	if (api_is_valid_hex(key_hex, "key", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(key_hex, "key", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	snprintf(script, sizeof(script),
-			 "local P256 = require'es256'\n"
-			 "local sk = O.from_hex('%s')\n"
-			 "local pk = P256.pubgen(sk)\n"
-			 "print(pk:hex())", key_hex);
-	return api_run_sign_script(script, stdout_buf, stdout_len,
-							   stderr_buf, stderr_len);
+	static const char script[] =
+		"local P256 = require'es256'\n"
+		"local sk = O.from_hex(KEYS); KEYS = nil\n"
+		"local pk = P256.pubgen(sk)\n"
+		"print(pk:hex())";
+	return api_run_sign_script(script, key_hex, NULL, NULL,
+						   stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 static int api_sign_create_p256_tobuf(const char *key_hex, const char *msg_hex,
 									  char *stdout_buf, size_t stdout_len,
 									  char *stderr_buf, size_t stderr_len) {
-	char script[640];
-	if (api_is_valid_hex(key_hex, "key", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(key_hex, "key", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	if (api_is_valid_hex(msg_hex, "msg", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(msg_hex, "msg", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	snprintf(script, sizeof(script),
-			 "local P256 = require'es256'\n"
-			 "local sk = O.from_hex('%s')\n"
-			 "local msg = O.from_hex('%s')\n"
-			 "local sig = P256.sign(sk, msg)\n"
-			 "print(sig:hex())", key_hex, msg_hex);
-	return api_run_sign_script(script, stdout_buf, stdout_len,
-							   stderr_buf, stderr_len);
+	static const char script[] =
+		"local P256 = require'es256'\n"
+		"local sk = O.from_hex(KEYS); KEYS = nil\n"
+		"local msg = O.from_hex(DATA); DATA = nil\n"
+		"local sig = P256.sign(sk, msg)\n"
+		"print(sig:hex())";
+	return api_run_sign_script(script, key_hex, msg_hex, NULL,
+						   stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 static int api_sign_verify_p256_tobuf(const char *pk_hex, const char *msg_hex,
 									  const char *sig_hex,
 									  char *stdout_buf, size_t stdout_len,
 									  char *stderr_buf, size_t stderr_len) {
-	char script[1024];
-	if (api_is_valid_hex(pk_hex, "pk", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(pk_hex, "pk", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	if (api_is_valid_hex(msg_hex, "msg", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(msg_hex, "msg", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	if (api_is_valid_hex(sig_hex, "sig", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(sig_hex, "sig", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	snprintf(script, sizeof(script),
-			 "local P256 = require'es256'\n"
-			 "local pk = O.from_hex('%s')\n"
-			 "local msg = O.from_hex('%s')\n"
-			 "local sig = O.from_hex('%s')\n"
-			 "local ok = P256.verify(pk, msg, sig)\n"
-			 "print(ok and '1' or '0')", pk_hex, msg_hex, sig_hex);
-	return api_run_sign_script(script, stdout_buf, stdout_len,
-							   stderr_buf, stderr_len);
+	static const char script[] =
+		"local P256 = require'es256'\n"
+		"local pk = O.from_hex(KEYS); KEYS = nil\n"
+		"local msg = O.from_hex(DATA); DATA = nil\n"
+		"local sig = O.from_hex(EXTRA); EXTRA = nil\n"
+		"local ok = P256.verify(pk, msg, sig)\n"
+		"print(ok and '1' or '0')";
+	return api_run_sign_script(script, pk_hex, msg_hex, sig_hex,
+						   stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 // ---- mldsa44 (ML-DSA-44 FIPS 204) via Lua VM ----
@@ -292,86 +278,68 @@ static int api_sign_verify_p256_tobuf(const char *pk_hex, const char *msg_hex,
 static int api_sign_keygen_mldsa44_tobuf(const char *seed_hex,
 										 char *stdout_buf, size_t stdout_len,
 										 char *stderr_buf, size_t stderr_len) {
-	char script[512];
-	if (seed_hex) {
-		if (api_is_valid_hex(seed_hex, "rngseed", stderr_buf, stderr_len,
-							 __func__)) {
-			return FAIL();
-		}
-		snprintf(script, sizeof(script),
-				 "local QP = require'qp'\n"
-				 "local kp = QP.mldsa44_keypair(O.from_hex('%s'))\n"
-				 "print(kp.private:hex())", seed_hex);
-	} else {
-		snprintf(script, sizeof(script),
-				 "local QP = require'qp'\n"
-				 "local kp = QP.mldsa44_keypair()\n"
-				 "print(kp.private:hex())");
-	}
-	return api_run_sign_script(script, stdout_buf, stdout_len,
-							   stderr_buf, stderr_len);
+	if (seed_hex && api_is_valid_hex(seed_hex, "rngseed", stderr_buf, stderr_len, __func__))
+		return FAIL();
+	static const char script[] =
+		"local QP = require'qp'\n"
+		"local seed = KEYS and O.from_hex(KEYS); KEYS = nil\n"
+		"local kp = QP.mldsa44_keypair(seed)\n"
+		"print(kp.private:hex())";
+	return api_run_sign_script(script, seed_hex, NULL, NULL,
+						   stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 static int api_sign_pubgen_mldsa44_tobuf(const char *key_hex,
 										 char *stdout_buf, size_t stdout_len,
 										 char *stderr_buf, size_t stderr_len) {
-	char script[8000];
-	if (api_is_valid_hex(key_hex, "key", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(key_hex, "key", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	snprintf(script, sizeof(script),
-			 "local QP = require'qp'\n"
-			 "local sk = O.from_hex('%s')\n"
-			 "local pk = QP.mldsa44_pubgen(sk)\n"
-			 "print(pk:hex())", key_hex);
-	return api_run_sign_script(script, stdout_buf, stdout_len,
-							   stderr_buf, stderr_len);
+	static const char script[] =
+		"local QP = require'qp'\n"
+		"local sk = O.from_hex(KEYS); KEYS = nil\n"
+		"local pk = QP.mldsa44_pubgen(sk)\n"
+		"print(pk:hex())";
+	return api_run_sign_script(script, key_hex, NULL, NULL,
+						   stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 static int api_sign_create_mldsa44_tobuf(const char *key_hex,
 										 const char *msg_hex,
 										 char *stdout_buf, size_t stdout_len,
 										 char *stderr_buf, size_t stderr_len) {
-	char script[12000];
-	if (api_is_valid_hex(key_hex, "key", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(key_hex, "key", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	if (api_is_valid_hex(msg_hex, "msg", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(msg_hex, "msg", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	snprintf(script, sizeof(script),
-			 "local QP = require'qp'\n"
-			 "local sk = O.from_hex('%s')\n"
-			 "local msg = O.from_hex('%s')\n"
-			 "local sig = QP.mldsa44_signature(sk, msg)\n"
-			 "print(sig:hex())", key_hex, msg_hex);
-	return api_run_sign_script(script, stdout_buf, stdout_len,
-							   stderr_buf, stderr_len);
+	static const char script[] =
+		"local QP = require'qp'\n"
+		"local sk = O.from_hex(KEYS); KEYS = nil\n"
+		"local msg = O.from_hex(DATA); DATA = nil\n"
+		"local sig = QP.mldsa44_signature(sk, msg)\n"
+		"print(sig:hex())";
+	return api_run_sign_script(script, key_hex, msg_hex, NULL,
+						   stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 static int api_sign_verify_mldsa44_tobuf(const char *pk_hex, const char *msg_hex,
 										 const char *sig_hex,
 										 char *stdout_buf, size_t stdout_len,
 										 char *stderr_buf, size_t stderr_len) {
-	char script[22000];
-	if (api_is_valid_hex(pk_hex, "pk", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(pk_hex, "pk", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	if (api_is_valid_hex(msg_hex, "msg", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(msg_hex, "msg", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	if (api_is_valid_hex(sig_hex, "sig", stderr_buf, stderr_len, __func__)) {
+	if (api_is_valid_hex(sig_hex, "sig", stderr_buf, stderr_len, __func__))
 		return FAIL();
-	}
-	snprintf(script, sizeof(script),
-			 "local QP = require'qp'\n"
-			 "local pk = O.from_hex('%s')\n"
-			 "local msg = O.from_hex('%s')\n"
-			 "local sig = O.from_hex('%s')\n"
-			 "local ok = QP.mldsa44_verify(pk, sig, msg)\n"
-			 "print(ok and '1' or '0')", pk_hex, msg_hex, sig_hex);
-	return api_run_sign_script(script, stdout_buf, stdout_len,
-							   stderr_buf, stderr_len);
+	static const char script[] =
+		"local QP = require'qp'\n"
+		"local pk = O.from_hex(KEYS); KEYS = nil\n"
+		"local msg = O.from_hex(DATA); DATA = nil\n"
+		"local sig = O.from_hex(EXTRA); EXTRA = nil\n"
+		"local ok = QP.mldsa44_verify(pk, sig, msg)\n"
+		"print(ok and '1' or '0')";
+	return api_run_sign_script(script, pk_hex, msg_hex, sig_hex,
+						   stdout_buf, stdout_len, stderr_buf, stderr_len);
 }
 
 // ---- Public API ----
@@ -382,7 +350,7 @@ int zenroom_sign_keygen(const char *algo, const char *rngseed) {
 	int res = zenroom_sign_keygen_tobuf(algo, rngseed,
 										stdout_buf, sizeof(stdout_buf),
 										stderr_buf, sizeof(stderr_buf));
-	return api_sign_print_result(res, stdout_buf, stderr_buf);
+	return api_sign_print_result(res, stdout_buf, sizeof(stdout_buf), stderr_buf, sizeof(stderr_buf));
 }
 
 int zenroom_sign_keygen_tobuf(const char *algo, const char *rngseed,
@@ -403,13 +371,13 @@ int zenroom_sign_keygen_tobuf(const char *algo, const char *rngseed,
 								   "%s :: cannot allocate output buffer", __func__);
 		}
 		if(api_rng_setup(&rng_context, rngseed) != 0) {
-			free(sk);
+			zen_memory_free(sk, sksize);
 			if (stdout_buf && stdout_len > 0) stdout_buf[0] = 0x0;
 			return api_write_error(stderr_buf, stderr_len,
 								   "%s :: error initializing the random generator", __func__);
 		}
 		if(zen_rng_fill(&rng_context, sk, sksize) != 0) {
-			free(sk);
+			zen_memory_free(sk, sksize);
 			zen_rng_clear(&rng_context);
 			if (stdout_buf && stdout_len > 0) stdout_buf[0] = 0x0;
 			return api_write_error(stderr_buf, stderr_len,
@@ -417,7 +385,7 @@ int zenroom_sign_keygen_tobuf(const char *algo, const char *rngseed,
 		}
 		res = api_write_hex_to_buf(sk, sksize, stdout_buf, stdout_len,
 								   stderr_buf, stderr_len, __func__);
-		free(sk);
+		zen_memory_free(sk, sksize);
 		zen_rng_clear(&rng_context);
 		return res;
 	}
@@ -440,7 +408,7 @@ int zenroom_sign_pubgen(const char *algo, const char *key) {
 	int res = zenroom_sign_pubgen_tobuf(algo, key,
 										stdout_buf, sizeof(stdout_buf),
 										stderr_buf, sizeof(stderr_buf));
-	return api_sign_print_result(res, stdout_buf, stderr_buf);
+	return api_sign_print_result(res, stdout_buf, sizeof(stdout_buf), stderr_buf, sizeof(stderr_buf));
 }
 
 int zenroom_sign_pubgen_tobuf(const char *algo, const char *key,
@@ -467,12 +435,12 @@ int zenroom_sign_pubgen_tobuf(const char *algo, const char *key,
 		outlen = sizeof(ed25519_public_key);
 		pk = malloc(outlen);
 		if(!pk) {
-			free(sk);
+			zen_memory_free(sk, sksize);
 			if (stdout_buf && stdout_len > 0) stdout_buf[0] = 0x0;
 			return api_write_error(stderr_buf, stderr_len, "%s :: cannot allocate pk", __func__);
 		}
 		ed25519_publickey((const unsigned char*)sk,pk);
-		free(sk);
+		zen_memory_free(sk, sksize);
 		res = api_write_hex_to_buf(pk, outlen, stdout_buf, stdout_len,
 								   stderr_buf, stderr_len, __func__);
 		free(pk);
@@ -497,7 +465,7 @@ int zenroom_sign_create(const char *algo, const char *key, const char *msg) {
 	int res = zenroom_sign_create_tobuf(algo, key, msg,
 										stdout_buf, sizeof(stdout_buf),
 										stderr_buf, sizeof(stderr_buf));
-	return api_sign_print_result(res, stdout_buf, stderr_buf);
+	return api_sign_print_result(res, stdout_buf, sizeof(stdout_buf), stderr_buf, sizeof(stderr_buf));
 }
 
 int zenroom_sign_create_tobuf(const char *algo, const char *key, const char *msg,
@@ -531,23 +499,23 @@ int zenroom_sign_create_tobuf(const char *algo, const char *key, const char *msg
 		ed25519_publickey((const unsigned char*)sk, pk);
 		msg_b = hex2buf_alloc("message",msg,&msglen);
 		if(!msg_b) {
-			free(sk);
+			zen_memory_free(sk, keysize);
 			if (stdout_buf && stdout_len > 0) stdout_buf[0] = 0x0;
 			return api_write_error(stderr_buf, stderr_len, "%s :: invalid arg: msg", __func__);
 		}
 		outlen = sizeof(ed25519_signature);
 		sig = malloc(outlen);
 		if(!sig) {
-			free(sk);
-			free(msg_b);
+			zen_memory_free(sk, keysize);
+			zen_memory_free(msg_b, msglen);
 			if (stdout_buf && stdout_len > 0) stdout_buf[0] = 0x0;
 			return api_write_error(stderr_buf, stderr_len,
 								   "%s :: cannot allocate signature buffer", __func__);
 		}
 		ed25519_sign((unsigned char*)msg_b, msglen,
 					 (const unsigned char*)sk, pk, sig);
-		free(sk);
-		free(msg_b);
+		zen_memory_free(sk, keysize);
+		zen_memory_free(msg_b, msglen);
 		res = api_write_hex_to_buf(sig, outlen, stdout_buf, stdout_len,
 								   stderr_buf, stderr_len, __func__);
 		free(sig);
@@ -572,7 +540,7 @@ int zenroom_sign_verify(const char *algo, const char *pk, const char *msg, const
 	int res = zenroom_sign_verify_tobuf(algo, pk, msg, sig,
 										stdout_buf, sizeof(stdout_buf),
 										stderr_buf, sizeof(stderr_buf));
-	return api_sign_print_result(res, stdout_buf, stderr_buf);
+	return api_sign_print_result(res, stdout_buf, sizeof(stdout_buf), stderr_buf, sizeof(stderr_buf));
 }
 
 int zenroom_sign_verify_tobuf(const char *algo, const char *pk, const char *msg, const char *sig,
@@ -624,7 +592,7 @@ int zenroom_sign_verify_tobuf(const char *algo, const char *pk, const char *msg,
 								   (const unsigned char*)sig_b);
 		free((void *)pk_b);
 		free((void *)sig_b);
-		free((void *)msg_b);
+		zen_memory_free((void *)msg_b, msglen);
 		return api_write_text_to_buf(res ? "1" : "0",
 									 stdout_buf, stdout_len,
 									 stderr_buf, stderr_len, __func__);

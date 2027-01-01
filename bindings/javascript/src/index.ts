@@ -48,6 +48,68 @@ const readCString = (heap: Uint8Array, ptr: number, maxBytes: number): string =>
   return new TextDecoder().decode(heap.subarray(ptr, end));
 };
 
+const releaseBuffer = (module, pointer: number, size: number) => {
+  if (!pointer) return;
+  module.HEAPU8.fill(0, pointer, pointer + size);
+  module._free(pointer);
+};
+
+// Include the C terminator. TextEncoder emits a replacement character for
+// an unpaired UTF-16 surrogate.
+const utf8BufferSize = (input: string): number => {
+  let bytes = 1;
+  for (let i = 0; i < input.length; i++) {
+    const unit = input.charCodeAt(i);
+    if (unit < 0x80) {
+      bytes++;
+    } else if (unit < 0x800) {
+      bytes += 2;
+    } else {
+      const next = input.charCodeAt(i + 1);
+      if (unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    }
+  }
+  if (bytes > 0xffffffff) throw new RangeError("Zenroom input is too large");
+  return bytes;
+};
+
+const invoke = (
+  module,
+  name: string,
+  argTypes: string[],
+  args: Array<string | number | null>
+): number => {
+  const exec = module.cwrap(name, "number", argTypes.map(() => "number"));
+  const owned: Array<{ pointer: number; size: number }> = [];
+  const encoder = new TextEncoder();
+  try {
+    const marshalled = args.map((value, index) => {
+      if (argTypes[index] !== "string") return value;
+      if (value == null) return 0;
+      const input = String(value);
+      const size = utf8BufferSize(input);
+      const pointer = module._malloc(size);
+      if (!pointer) throw new Error("Cannot allocate Zenroom input buffer");
+      owned.push({ pointer, size });
+      const heap = module.HEAPU8;
+      const end = pointer + size - 1;
+      const { read, written } = encoder.encodeInto(input, heap.subarray(pointer, end));
+      if (read !== input.length || written !== size - 1 || end >= heap.length)
+        throw new Error("Cannot encode complete Zenroom input");
+      heap[end] = 0;
+      return pointer;
+    });
+    return exec(...marshalled);
+  } finally {
+    for (const { pointer, size } of owned) releaseBuffer(module, pointer, size);
+  }
+};
+
 const callBufferApi = async (
   name: string,
   argTypes: string[],
@@ -56,19 +118,19 @@ const callBufferApi = async (
   stderrBytes: number = DEFAULT_STDERR_BYTES
 ): Promise<ZenroomResult> => {
   const Module = await getModule();
-  const exec = Module.cwrap(name, "number", [
-    ...argTypes,
-    "number",
-    "number",
-    "number",
-    "number",
-  ]);
-  const stdoutPtr = Module._malloc(stdoutBytes);
-  const stderrPtr = Module._malloc(stderrBytes);
+  let stdoutPtr = 0;
+  let stderrPtr = 0;
   try {
+    stdoutPtr = Module._malloc(stdoutBytes);
+    if (!stdoutPtr) throw new Error("Cannot allocate Zenroom output buffer");
+    stderrPtr = Module._malloc(stderrBytes);
+    if (!stderrPtr) throw new Error("Cannot allocate Zenroom error buffer");
     Module.HEAPU8.fill(0, stdoutPtr, stdoutPtr + stdoutBytes);
     Module.HEAPU8.fill(0, stderrPtr, stderrPtr + stderrBytes);
-    const status = exec(...args, stdoutPtr, stdoutBytes, stderrPtr, stderrBytes);
+    const status = invoke(
+      Module, name, [...argTypes, "number", "number", "number", "number"],
+      [...args, stdoutPtr, stdoutBytes, stderrPtr, stderrBytes]
+    );
     const result = readCString(Module.HEAPU8, stdoutPtr, stdoutBytes);
     const logs = readCString(Module.HEAPU8, stderrPtr, stderrBytes);
     if (status === 0) {
@@ -76,8 +138,8 @@ const callBufferApi = async (
     }
     throw { result, logs };
   } finally {
-    Module._free(stdoutPtr);
-    Module._free(stderrPtr);
+    releaseBuffer(Module, stdoutPtr, stdoutBytes);
+    releaseBuffer(Module, stderrPtr, stderrBytes);
   }
 };
 
@@ -90,7 +152,6 @@ const callPrintApi = async (
   return new Promise((resolve, reject) => {
     let result = "";
     let logs = "";
-    const exec = Module.cwrap(name, "number", argTypes);
     const prevPrint = Module.print;
     const prevPrintErr = Module.printErr;
     const prevExecOk = Module.exec_ok;
@@ -106,18 +167,19 @@ const callPrintApi = async (
     Module.print = (t: string) => (result += t);
     Module.printErr = (t: string) => (logs += t);
     Module.exec_ok = () => {
-      restore();
       resolve({ result, logs });
     };
     Module.exec_error = () => {
-      restore();
       reject({ result, logs });
     };
     Module.onAbort = () => {
-      restore();
       reject({ result, logs });
     };
-    exec(...args);
+    try {
+      invoke(Module, name, argTypes, args);
+    } finally {
+      restore();
+    }
   });
 };
 
@@ -190,75 +252,20 @@ export const zenroom_exec = async (
 export const zenroom_hash_init = async (
   hash_type: string
 ): Promise<ZenroomResult> => {
-  const Module = await getModule();
-  return new Promise((resolve, reject) => {
-    let result = "";
-    let logs = "";
-    const _exec = Module.cwrap("zenroom_hash_init", "number", ["string"]);
-    Module.print = (t: string) => (result += t);
-    Module.printErr = (t: string) => (logs += t);
-    Module.exec_ok = () => {
-      resolve({ result, logs });
-    };
-    Module.exec_error = () => {
-      reject({ result, logs });
-    };
-    Module.onAbort = () => {
-      reject({ result, logs });
-    };
-    _exec(hash_type);
-  });
+  return await callPrintApi("zenroom_hash_init", ["string"], [hash_type]);
 };
 
 export const zenroom_hash_update = async (
   hash_ctx: string,
   buffer: string
 ): Promise<ZenroomResult> => {
-  const Module = await getModule();
-  return new Promise((resolve, reject) => {
-    let result = "";
-    let logs = "";
-    const _exec = Module.cwrap("zenroom_hash_update", "number", [
-      "string",
-      "string",
-      "number",
-    ]);
-    Module.print = (t: string) => (result += t);
-    Module.printErr = (t: string) => (logs += t);
-    Module.exec_ok = () => {
-      resolve({ result, logs });
-    };
-    Module.exec_error = () => {
-      reject({ result, logs });
-    };
-    Module.onAbort = () => {
-      reject({ result, logs });
-    };
-    _exec(hash_ctx, buffer, buffer.length);
-  });
+  return await callPrintApi("zenroom_hash_update", ["string", "string", "number"], [hash_ctx, buffer, buffer.length]);
 };
 
 export const zenroom_hash_final = async (
   hash_ctx: string
 ): Promise<ZenroomResult> => {
-  const Module = await getModule();
-  return new Promise((resolve, reject) => {
-    let result = "";
-    let logs = "";
-    const _exec = Module.cwrap("zenroom_hash_final", "number", ["string"]);
-    Module.print = (t: string) => (result += t);
-    Module.printErr = (t: string) => (logs += t);
-    Module.exec_ok = () => {
-      resolve({ result, logs });
-    };
-    Module.exec_error = () => {
-      reject({ result, logs });
-    };
-    Module.onAbort = () => {
-      reject({ result, logs });
-    };
-    _exec(hash_ctx);
-  });
+  return await callPrintApi("zenroom_hash_final", ["string"], [hash_ctx]);
 };
 
 export const zenroom_hash = async (
@@ -404,30 +411,7 @@ export const zencode_valid_input = async (
   zencode: string,
   props?: ZenroomProps
 ): Promise<ZenroomResult> => {
-  const Module = await getModule();
-  return new Promise((resolve, reject) => {
-    let result = "";
-    let logs = "";
-    const _exec = Module.cwrap("zencode_valid_input", "number", [
-      "string",
-      "string",
-      "string",
-      "string",
-      "string",
-    ]);
-    Module.print = (t: string) => (result += t);
-    Module.printErr = (t: string) => (logs += t);
-    Module.exec_ok = () => {
-      resolve({ result, logs });
-    };
-    Module.exec_error = () => {
-      reject({ result, logs });
-    };
-    Module.onAbort = () => {
-      reject({ result, logs });
-    };
-    _exec(zencode, null, props?.keys, props?.data, null);
-  });
+  return await callPrintApi("zencode_valid_input", ["string", "string", "string", "string", "string"], [zencode, null, props?.keys, props?.data, null]);
 };
 
 export const introspect = async (zencode: string, props?: ZenroomProps) => {
@@ -454,29 +438,8 @@ export const zencode_valid_code = async (
   conf: string | null = null,
   strict: number = 1
 ): Promise<ZenroomResult> => {
-  const Module = await getModule();
-  return new Promise((resolve, reject) => {
-    let result = "";
-    let logs = "";
-    const _exec = Module.cwrap("zencode_valid_code", "number", [
-      "string",
-      "string",
-      "number",
-    ]);
-    Module.print = (t: string) => (result += t);
-    Module.printErr = (t: string) => (logs += t);
-    Module.exec_ok = () => {
-      resolve({ result, logs });
-    };
-    Module.exec_error = () => {
-      reject({ result, logs });
-    };
-    Module.onAbort = () => {
-      reject({ result, logs });
-    };
-    _exec(zencode, conf, strict);
-  });
-}
+  return await callPrintApi("zencode_valid_code", ["string", "string", "number"], [zencode, conf, strict]);
+};
 
 export const safe_zencode_valid_code = async (
   zencode: string,
@@ -526,27 +489,8 @@ export const decode_error = (err: {result: string, logs: string}): string => {
 export const zencode_get_statements = async (
   scenario: string | null = null
 ): Promise<ZenroomResult> => {
-  const Module = await getModule();
-  return new Promise((resolve, reject) => {
-    let result = "";
-    let logs = "";
-    const _exec = Module.cwrap("zencode_get_statements", "number", [
-      "string"
-    ]);
-    Module.print = (t: string) => (result += t);
-    Module.printErr = (t: string) => (logs += t);
-    Module.exec_ok = () => {
-      resolve({ result, logs });
-    };
-    Module.exec_error = () => {
-      reject({ result, logs });
-    };
-    Module.onAbort = () => {
-      reject({ result, logs });
-    };
-    _exec(scenario);
-  });
-}
+  return await callPrintApi("zencode_get_statements", ["string"], [scenario]);
+};
 
 export const recipeExec = async (
   name: string,

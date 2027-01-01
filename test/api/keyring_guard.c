@@ -1002,6 +1002,76 @@ static size_t receive_export(void *arg, const unsigned char *data, size_t size) 
 	return consumed;
 }
 
+static size_t decline_export(void *arg, const unsigned char *data, size_t size) {
+	unsigned int *calls = arg;
+	assert(data && size);
+	++*calls;
+	return 0;
+}
+
+static void check_request_roots(lua_State *L) {
+	static const char *tables[] = {"IN", "ACK", "OUT", "CODEC", "CACHE"};
+	for(size_t i = 0; i < sizeof(tables) / sizeof(*tables); i++) {
+		assert(lua_getglobal(L, tables[i]) == LUA_TTABLE);
+		lua_pushnil(L);
+		assert(!lua_next(L, -2));
+		lua_pop(L, 1);
+	}
+	static const char *names[] = {"WHO", "AST", "CODE"};
+	for(size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+		assert(lua_getglobal(L, names[i]) == LUA_TNIL);
+		lua_pop(L, 1);
+	}
+	assert(lua_getglobal(L, "ZEN") == LUA_TTABLE);
+	assert(lua_getfield(L, -1, "TMP") == LUA_TNIL);
+	lua_pop(L, 2);
+}
+
+static void check_request_buffer_lifetime(zenroom_t *Z) {
+	static const char ordinary[] = "Given I have a 'string' named 'payload'\nThen print 'payload'";
+	static const char missing[] = "Given I have a 'string' named 'payload'\nThen print 'unused'";
+	static const char export[] =
+		"Given I have a 'keyring'\nAnd I have a 'string' named 'payload'\nThen print keyring";
+	static const char first[] = "{\"payload\":\"first request\"}";
+	static const char second[] = "{\"payload\":\"second request\"}";
+	char output[256], diagnostics[65536];
+	Z->stdout_buf = output;
+	Z->stdout_len = sizeof(output);
+	Z->stderr_buf = diagnostics;
+	Z->stderr_len = sizeof(diagnostics);
+	unsigned int calls = 0;
+	const struct zen_keyring_request_inputs request = {
+		.raw = {[ZEN_INPUT_DATA] = first, [ZEN_INPUT_KEYS] = "{\"keyring\":{\"fsp\":\"QUJD\"}}"},
+		.egress = {.allow = true, .write = decline_export, .context = &calls}
+	};
+	for(unsigned int i = 0; i < 2; i++) {
+		Z->stdout_pos = Z->stderr_pos = 0;
+		assert(zen_exec_zencode_inputs(Z, ordinary, NULL, first, NULL, NULL) == SUCCESS);
+		assert(!strcmp(output, "{\"payload\":\"first request\"}\n"));
+		check_request_roots(Z->lua);
+
+		Z->stdout_pos = Z->stderr_pos = 0;
+		assert(zen_exec_zencode_inputs(Z, missing, NULL, first, NULL, NULL) != SUCCESS);
+		assert(Z->stdout_pos == 0);
+		check_request_roots(Z->lua);
+
+		Z->stdout_pos = Z->stderr_pos = 0;
+		assert(zen_exec_zencode_ingress(Z, export, &request) != SUCCESS);
+		assert(calls == i + 1 && Z->stdout_pos == 0);
+		assert(Z->keyring_pool->free_count == Z->keyring_pool->total_blocks);
+		check_request_roots(Z->lua);
+
+		Z->stdout_pos = Z->stderr_pos = 0;
+		assert(zen_exec_zencode_inputs(Z, ordinary, NULL, second, NULL, NULL) == SUCCESS);
+		assert(!strcmp(output, "{\"payload\":\"second request\"}\n"));
+		check_request_roots(Z->lua);
+	}
+	Z->stdout_buf = Z->stderr_buf = NULL;
+	Z->stdout_len = Z->stderr_len = Z->stdout_pos = Z->stderr_pos = 0;
+	puts("request buffers: success, reported failure, declined export and reuse passed twice");
+	puts("request buffers: request roots retired before returning to the host");
+}
+
 static void check_egress(zenroom_t *Z) {
 	static const char keys[] =
 		"{\"keyring\":{\"ecdh\":\"IIiTD89L6/sbIvaUc5jAVR88ySigaBXppS5GLUjm7Dv2OLKbNIVdiZ48jpLGskKVDPpukKe4R0A=\","
@@ -2790,6 +2860,7 @@ int main(void) {
 	check_ingress_encodings(ingress);
 	check_ingress_rollback(ingress);
 	check_egress(ingress);
+	check_request_buffer_lifetime(ingress);
 	check_egress_actor_selectors(ingress);
 	check_egress_literal_and_order(ingress);
 	check_generated_keys(ingress);

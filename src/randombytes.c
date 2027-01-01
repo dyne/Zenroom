@@ -70,33 +70,26 @@
 #include <stdlib.h>
 #include <emscripten.h>
 int randombytes_js_randombytes_nodejs(void *buf, size_t n) {
-	size_t c;
-	char *bytes = (char*) EM_ASM_INT({
-		var nodeRandomBytes = function() { return require("crypto").randomBytes; };
-		var browserRandomBytes = function(n) {
-			var crypto = (self.crypto || self.msCrypto);
-			var QUOTA = 65536;
-			return function(n) {
-				var arr = new Uint8Array(n);
-				for (var i = 0; i < n; i += QUOTA) {
-					crypto.getRandomValues(
-							arr.subarray(i, i + Math.min(n - i, QUOTA)));
+	return EM_ASM_INT({
+		var offset = $0 >>> 0;
+		var length = $1 >>> 0;
+		if(offset > HEAPU8.length || length > HEAPU8.length - offset) return -1;
+		var output = HEAPU8.subarray(offset, offset + length);
+		try {
+			if(typeof self !== "undefined" && (self.crypto || self.msCrypto)) {
+				var crypto = self.crypto || self.msCrypto;
+				var quota = 65536;
+				for(var i = 0; i < length; i += quota) {
+					crypto.getRandomValues(output.subarray(i, Math.min(i + quota, length)));
 				}
-				return arr;
+			} else {
+				require("crypto").randomFillSync(output, 0, output.length);
 			}
-		};
-		var getRandomBytes = ((typeof self !== 'undefined' && 
-							   (self.crypto || self.msCrypto)) 
-							 ? browserRandomBytes 
-							 : nodeRandomBytes)();
-		var out = _malloc($0);
-		writeArrayToMemory(getRandomBytes($0), out);
-		return out;
-		}, n);
-	for(c=0;c<n;c++)
-		((char*)buf)[c] = bytes[c];
-	free(bytes);
-	return 0;
+			return 0;
+		} catch(error) {
+			return -1;
+		}
+	}, buf, n);
 }
 #endif
 

@@ -227,6 +227,7 @@ typedef struct {
 	struct sfpool_t *keyring_pool;
 	int keyring_export_disabled;
 	int keyring_ingress_denied;
+	int deterministic_signing_seed; /* Legacy configured seed had a zero byte sum. */
 } zenroom_t;
 
 /*

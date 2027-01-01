@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <zen_keyring_ingress.h>
+#include <zen_memory.h>
 
 #include <limits.h>
 #include <stdint.h>
@@ -1227,12 +1228,14 @@ enum zen_keyring_result zen_keyring_public_member(
 	return result;
 }
 
-static bool scan_input(struct ingress_parser *parser, const char *input, char **ordinary) {
+static bool scan_input(struct ingress_parser *parser, const char *input,
+		       char **ordinary, size_t *capacity) {
 	size_t bytes = strnlen(input, JSON_BYTES + 1);
 	if(bytes > JSON_BYTES) return false;
 	/* Substituting null for a selected array element can add two bytes. */
 	if(ordinary) {
-		*ordinary = malloc(bytes * 2 + 1);
+		*capacity = bytes * 2 + 1;
+		*ordinary = malloc(*capacity);
 		if(!*ordinary) {
 			parser->error = ZEN_KEYRING_FULL;
 			return false;
@@ -1254,7 +1257,8 @@ static bool scan_input(struct ingress_parser *parser, const char *input, char **
 }
 
 void zen_keyring_ingress_release(struct zen_keyring_ingress *input) {
-	for(size_t i = 0; i < ZEN_INPUT_COUNT; i++) free(input->ordinary[i]);
+	for(size_t i = 0; i < ZEN_INPUT_COUNT; i++)
+		zen_memory_free(input->ordinary[i], input->ordinary_capacity[i]);
 	*input = (struct zen_keyring_ingress){0};
 }
 
@@ -1303,12 +1307,13 @@ enum zen_keyring_result zen_keyring_ingest(zenroom_t *Z, const char *const input
 		check.checking_selectors = true;
 		for(size_t i = 0; i < ZEN_INPUT_COUNT; i++) {
 			check.origin = i;
-			if(input[i] && input[i][0] && !scan_input(&check, input[i], NULL))
+			if(input[i] && input[i][0] && !scan_input(&check, input[i], NULL, NULL))
 				return ZEN_KEYRING_INVALID;
 		}
 	}
 	for(size_t i = 0; i < ZEN_INPUT_COUNT; i++) {
-		if(input[i] && input[i][0] && !scan_input(&parser, input[i], &out->ordinary[i])) {
+		if(input[i] && input[i][0] && !scan_input(&parser, input[i], &out->ordinary[i],
+							 &out->ordinary_capacity[i])) {
 			if(parser.error == ZEN_KEYRING_OK) parser.error = ZEN_KEYRING_INVALID;
 			break;
 		}

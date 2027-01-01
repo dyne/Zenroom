@@ -61,6 +61,7 @@ extern size_t strnlen(const char *s, size_t maxlen);
 extern void RMD160_init(dword *MDbuf);
 extern void RMD160_process(dword *MDbuf, byte *message, dword length);
 extern void RMD160_hash(dword *MDbuf, byte *hashcode);
+enum { RMD160_STATE_BYTES = (160 / 32) + 0x0f };
 
 
 hash* hash_new(lua_State *L, const char *hashtype) {
@@ -70,10 +71,9 @@ hash* hash_new(lua_State *L, const char *hashtype) {
 	if(HEDLEY_UNLIKELY(h==NULL)) {
 		zerror(L, "Error allocating new hash generator in %s",__func__);
 		return NULL; }
+	*h = (hash){.ref = 1};
 	luaL_getmetatable(L, "zenroom.hash");
 	lua_setmetatable(L, -2);
-	h->sha256 = NULL; h->sha384 = NULL; h->sha512 = NULL;
-	h->rng = NULL;
 	if(strncasecmp(algo,"sha256",6) == 0) {
 		snprintf(h->name, sizeof(h->name), "%s", algo);
 		h->len = 32;
@@ -120,12 +120,11 @@ hash* hash_new(lua_State *L, const char *hashtype) {
 		snprintf(h->name, sizeof(h->name), "%s", algo);
 		h->len = 20;
 		h->algo = _RMD160;
-		h->rmd160 = (dword*)zmalloc((160/32)+0x0f); SAFE_GOTO(h->rmd160, MALLOC_ERROR);
+		h->rmd160 = (dword*)zmalloc(RMD160_STATE_BYTES); SAFE_GOTO(h->rmd160, MALLOC_ERROR);
 		RMD160_init(h->rmd160);
 	} else {
 		zerror(L, "Hash algorithm not known");
 		return NULL; }
-	h->ref = 1;
 end:
 	if(failed_msg) {
 		zerror(L, failed_msg);
@@ -229,19 +228,20 @@ int hash_destroy(lua_State *L) {
 	if(h->ref>0) return(0);
 	if(h->rng) {
 		zen_rng_clear(h->rng);
-		zfree(h->rng);
+		zen_memory_free(h->rng, sizeof(*h->rng));
 		h->rng = NULL;
 	}
 	switch(h->algo) {
-	case _SHA256: zfree(h->sha256); break;
-	case _SHA384: zfree(h->sha384); break;
-	case _SHA512: zfree(h->sha512); break;
-	case _SHA3_256: zfree(h->sha3_256); break;
-	case _SHA3_512: zfree(h->sha3_512); break;
-	case _SHAKE256: zfree(h->shake256); break;
-	case _KECCAK256: zfree(h->keccak256); break;
-	case _RMD160: zfree(h->rmd160); break;
+	case _SHA256: zen_memory_free(h->sha256, sizeof(*h->sha256)); break;
+	case _SHA384: zen_memory_free(h->sha384, sizeof(*h->sha384)); break;
+	case _SHA512: zen_memory_free(h->sha512, sizeof(*h->sha512)); break;
+	case _SHA3_256: zen_memory_free(h->sha3_256, sizeof(*h->sha3_256)); break;
+	case _SHA3_512: zen_memory_free(h->sha3_512, sizeof(*h->sha3_512)); break;
+	case _SHAKE256: zen_memory_free(h->shake256, sizeof(*h->shake256)); break;
+	case _KECCAK256: zen_memory_free(h->keccak256, sizeof(*h->keccak256)); break;
+	case _RMD160: zen_memory_free(h->rmd160, RMD160_STATE_BYTES); break;
 	}
+	*h = (hash){0};
 	END(0);
 }
 
@@ -332,10 +332,9 @@ static int hash_process(lua_State *L) {
 	char *failed_msg = NULL;
 	const octet *o = NULL;
 	octet *res = NULL;
-	int len;
+	int len = luaL_optinteger(L, 3, 0);
 	const hash *h = hash_arg(L,1); SAFE_GOTO(h, ALLOCATE_HASH_ERR);
 	o = o_arg(L,2); SAFE_GOTO(o, ALLOCATE_OCT_ERR);
-	len =  luaL_optinteger (L, 3, 0);
 
 	if (len <= 0) {
 		res = o_new(L, h->len);
@@ -513,44 +512,55 @@ end:
    @see hash:kdf2
 */
 
+struct pbkdf2_inputs {
+	const octet *key;
+	const octet *salt;
+};
+
+static int compute_pbkdf2(lua_State *L) {
+	struct pbkdf2_inputs *inputs = lua_touserdata(L, 1);
+	const hash *h = hash_arg(L, 2); SAFE(h, ALLOCATE_HASH_ERR);
+	inputs->key = o_arg(L, 3); SAFE(inputs->key, ALLOCATE_OCT_ERR);
+	int iterations, length;
+	if(lua_istable(L, 4)) {
+		lua_getfield(L, 4, "salt");
+		inputs->salt = o_arg(L, -1); SAFE(inputs->salt, ALLOCATE_OCT_ERR);
+		lua_getfield(L, 4, "iterations");
+		iterations = luaL_optinteger(L, -1, 5000);
+		lua_getfield(L, 4, "length");
+		length = luaL_optinteger(L, -1, inputs->key->len);
+	} else {
+		inputs->salt = o_arg(L, 4); SAFE(inputs->salt, ALLOCATE_OCT_ERR);
+		iterations = luaL_optinteger(L, 5, 5000);
+		length = luaL_optinteger(L, 6, inputs->key->len);
+	}
+	octet *out = o_new(L, length); SAFE(out, CREATE_OCT_ERR);
+	/* PBKDF2 appends a four-byte counter to the salt. */
+	octet *salt = o_alloc(L, inputs->salt->len + 4); SAFE(salt, CREATE_OCT_ERR);
+	memcpy(salt->val, inputs->salt->val, inputs->salt->len);
+	salt->len = inputs->salt->len;
+	PBKDF2(h->len, (octet *)inputs->key, salt, iterations, length, out);
+	o_free(L, salt);
+	return 1;
+}
+
 static int hash_pbkdf2(lua_State *L) {
 	BEGIN();
-	char *failed_msg = NULL;
-	int iter, keylen;
-	octet *ss = NULL;
-	const octet *k = NULL, *s = NULL;
-	const hash *h = hash_arg(L,1); SAFE_GOTO(h, ALLOCATE_HASH_ERR);
-	k = o_arg(L, 2); SAFE_GOTO(k, ALLOCATE_OCT_ERR);
-	// take a table as argument with salt, iterations and length parameters
-	if(lua_type(L, 3) == LUA_TTABLE) {
-		lua_getfield(L, 3, "salt");
-		lua_getfield(L, 3, "iterations");
-		lua_getfield(L, 3, "length"); // -3
-		s = o_arg(L,-3); SAFE_GOTO(s, ALLOCATE_OCT_ERR);
-		// default iterations 5000
-		iter = luaL_optinteger(L,-2, 5000);
-		keylen = luaL_optinteger(L,-1,k->len);
-	} else {
-		s = o_arg(L, 3); SAFE_GOTO(s, ALLOCATE_OCT_ERR);
-		iter = luaL_optinteger(L, 4, 5000);
-		// keylen is length of input key
-		keylen = luaL_optinteger(L, 5, k->len);
+	const int count = lua_gettop(L);
+	struct pbkdf2_inputs inputs = {0};
+	/* Option lookups and result allocation can raise a Lua error after a
+	 * conversion has acquired its own bytes. Keep that owner here. */
+	luaL_checkstack(L, 7, "PBKDF2 arguments");
+	lua_pushcfunction(L, compute_pbkdf2);
+	lua_pushlightuserdata(L, &inputs);
+	for(int i = 1; i <= 5; i++) {
+		if(i <= count) lua_pushvalue(L, i);
+		else lua_pushnil(L);
 	}
-	// There must be the space to concat a 4 byte integer
-	// (look at the source code of PBKDF2)
-	ss = o_new(L, s->len+4); SAFE_GOTO(ss, CREATE_OCT_ERR);
-	memcpy(ss->val, s->val, s->len);
-	ss->len = s->len;
-	octet *out = o_new(L, keylen); SAFE_GOTO(out, CREATE_OCT_ERR);
-	// c should be a positive integer
-	PBKDF2(h->len, (octet*)k, ss, iter, keylen, out);
-end:
-	o_free(L, s);
-	o_free(L, k);
-	hash_release(L, h);
-	if(failed_msg) {
-		THROW(failed_msg);
-	}
+	int status = lua_pcall(L, 6, 1, 0);
+	o_free(L, inputs.salt);
+	o_free(L, inputs.key);
+	if(status != LUA_OK) return lua_error(L);
 	END(1);
 }
 

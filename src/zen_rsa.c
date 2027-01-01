@@ -22,6 +22,7 @@
 #include <zen_error.h>
 #include <lua_functions.h>
 #include <zen_octet.h>
+#include <zen_memory.h>
 #include <zen_keyring_guard.h>
 #include <zen_error.h>
 #include <amcl.h>
@@ -83,60 +84,41 @@ void RSA_octet_to_sk(octet *o, rsa_private_key_4096 *sk){
 	OCT_shl(o, RSA_4096_PRIVATE_KEY_BIG_BYTES);
 }
 
-static int rsa_keypair(lua_State *L)   {
+static int rsa_keypair(lua_State *L) {
 	BEGIN();
-	char *failed_msg = NULL;
+	const int count = lua_gettop(L);
+	sign32 exponent = RSA_4096_PUBLIC_EXPONENT;
+	if(count == 1 || count == 3) {
+		SAFE(lua_isinteger(L, 1), "Invalid argument, expected int");
+		exponent = (sign32)lua_tointeger(L, 1);
+	}
+	const octet *p = NULL, *q = NULL;
+	if(count == 2 || count == 3) {
+		p = luaL_testudata(L, count - 1, "zenroom.octet");
+		q = luaL_testudata(L, count, "zenroom.octet");
+		SAFE(p && q, "Invalid argument, expected prime octets");
+		SAFE(p->len <= RSA_4096_PRIVATE_KEY_BIG_BYTES &&
+		     q->len <= RSA_4096_PRIVATE_KEY_BIG_BYTES, "Invalid argument, prime size too big");
+	}
+
+	lua_createtable(L, 0, 2);
+	octet *private = o_new(L, RSA_4096_PRIVATE_KEY_BYTES); SAFE(private, "Could not create private key");
+	lua_setfield(L, -2, "private");
+	octet *public = o_new(L, RSA_4096_PUBLIC_KEY_BYTES); SAFE(public, "Could not create public key");
+	lua_setfield(L, -2, "public");
+	zenroom_t *Z = zen_get_context(L);
 	rsa_private_key_4096 priv;
 	rsa_public_key_4096 pub;
-	octet *P = NULL, *Q = NULL;
-	if (lua_gettop(L)==1){
-		SAFE_GOTO(lua_isinteger(L,1), "Invalid argument, expected int");
-		zenroom_t *Z = zen_get_context(L);
+	if(p)
+		RSA_4096_KEY_PAIR(NULL, exponent, &priv, &pub, (octet *)p, (octet *)q);
+	else {
 		csprng *RNG = Z->random_generator;
-		sign32 e = (int32_t) lua_tointeger(L, 1);
-		RSA_4096_KEY_PAIR(RNG, e, &priv , &pub ,NULL, NULL);
-	} else if (lua_gettop(L)==2){
-		void *p =luaL_testudata(L,1,"zenroom.octet");
-		void* q =luaL_testudata(L,2,"zenroom.octet");
-		if ((p) && (q)){
-			P = o_alloc(L, sizeof(p)); SAFE_GOTO(P, "Could not allocate prime");
-			P = (octet*) p; SAFE_GOTO(P->len<=RSA_4096_PRIVATE_KEY_BIG_BYTES, "Invalid argument, prime size too big");
-			Q = o_alloc(L, sizeof(q)); SAFE_GOTO(Q, "Could not allocate prime");
-			Q = (octet*) q; SAFE_GOTO(Q->len<=RSA_4096_PRIVATE_KEY_BIG_BYTES, "Invalid argument, prime size too big");
-			RSA_4096_KEY_PAIR(NULL, RSA_4096_PUBLIC_EXPONENT, &priv , &pub ,P, Q);
-		}
-	} else if (lua_gettop(L)==3){
-		SAFE_GOTO(lua_isinteger(L,1), "Invalid argument, expected int");
-		sign32 e = (int32_t) lua_tointeger(L, 1);
-		void *p =luaL_testudata(L,2,"zenroom.octet");
-		void* q =luaL_testudata(L,3,"zenroom.octet");
-		if ((p) && (q)){
-			P = o_alloc(L, sizeof(p)); SAFE_GOTO(P, "Could not allocate prime");
-			P = (octet*) p; SAFE_GOTO(P->len <= RSA_4096_PRIVATE_KEY_BIG_BYTES, "Invalid argument, prime size too big");
-			octet *Q = o_alloc(L, sizeof(q)); SAFE_GOTO(Q, "Could not allocate prime");
-			Q = (octet*) q; SAFE_GOTO(Q->len <= RSA_4096_PRIVATE_KEY_BIG_BYTES, "Invalid argument, prime size too big");
-			RSA_4096_KEY_PAIR(NULL, e, &priv , &pub ,P, Q);
-		}
-	} else {
-		zenroom_t *Z = zen_get_context(L);
-		csprng *RNG = Z->random_generator;
-		sign32 e = RSA_4096_PUBLIC_EXPONENT;
-		RSA_4096_KEY_PAIR(RNG, e, &priv , &pub ,NULL, NULL);
+		RSA_4096_KEY_PAIR(RNG, exponent, &priv, &pub, NULL, NULL);
 	}
-	lua_createtable(L, 0, 2);
-	octet *private = o_new(L, RSA_4096_PRIVATE_KEY_BYTES); SAFE_GOTO(private, "Could not create private key");
-	lua_setfield(L, -2, "private");
-	octet *public = o_new(L, RSA_4096_PUBLIC_KEY_BYTES); SAFE_GOTO(public, "Could not create public key");
-	lua_setfield(L, -2, "public");
-	SAFE(RSA_sk_to_octet(L,&priv, private), "Could not convert private key to octet");
-	RSA_pk_to_octet(&pub,public);
-end:
-	o_free(L, P);
-	o_free(L, Q);
-	RSA_4096_PRIVATE_KEY_KILL(&priv);
-	if(failed_msg) {
-		THROW(failed_msg);
-	}
+	bool encoded = RSA_sk_to_octet(L, &priv, private);
+	zen_memory_zero(&priv, sizeof(priv));
+	SAFE(encoded, "Could not convert private key to octet");
+	RSA_pk_to_octet(&pub, public);
 	END(1);
 }
 
@@ -204,6 +186,7 @@ static int rsa_pubgen(lua_State *L){
 
 	octet_sk = o_arg(L, 1); SAFE_GOTO(octet_sk, "Could not allocate secret key");
 	rsa_private_key_4096 sk;
+	octet *octet_pk = o_new(L, RSA_4096_PUBLIC_KEY_BYTES); SAFE_GOTO(octet_pk, "Could not create public key");
 	RSA_octet_to_sk(octet_sk, &sk);
 
 	FF_4096_mul(n, (&sk)->p ,(&sk)->q, HFLEN_4096);
@@ -220,14 +203,13 @@ static int rsa_pubgen(lua_State *L){
 	FF_4096_toOctet(e_octet,e, HFLEN_4096);
 	OCT_shl(e_octet,RSA_4096_PRIVATE_KEY_BIG_BYTES-4);
 
-	octet *octet_pk = o_new(L, RSA_4096_PUBLIC_KEY_BYTES); SAFE_GOTO(octet_pk, "Could not create public key");
 	FF_4096_toOctet(octet_pk,n ,FFLEN_4096);
 	OCT_joctet(octet_pk,e_octet);
 end:
 	o_free(L, octet_sk);
 	o_free(L, e_octet);
-	RSA_4096_PRIVATE_KEY_KILL(&sk);
-	FF_4096_zero(p,HFLEN_4096);
+	zen_memory_zero(&sk, sizeof(sk));
+	zen_memory_zero(p, sizeof(p));
 	if(failed_msg) {
 		THROW(failed_msg);
 	}
@@ -357,12 +339,12 @@ static int rsa_decrypt(lua_State *L) {
 	c = o_arg(L, 2); SAFE_GOTO(c, "Could not allocate ciphertext");
 
 	rsa_private_key_4096 sk; 
-	RSA_octet_to_sk(octet_sk, &sk);
 	octet *p = o_new(L, RFS_4096); SAFE_GOTO(p, "Could not create plaintext");
+	RSA_octet_to_sk(octet_sk, &sk);
 	RSA_4096_DECRYPT(&sk, c, p);
 	OAEP_DECODE(HASH_TYPE_RSA_4096,NULL,p);
 end:
-	RSA_4096_PRIVATE_KEY_KILL(&sk);
+	zen_memory_zero(&sk, sizeof(sk));
 	o_free(L, octet_sk);
 	o_free(L, c);
 	if(failed_msg) {
@@ -380,13 +362,13 @@ static int rsa_sign(lua_State *L) {
 	msg = o_arg(L, 2); SAFE_GOTO(msg, "Could not allocate message");
 
 	rsa_private_key_4096 sk; 
-	RSA_octet_to_sk(octet_sk, &sk);
-	p = o_alloc(L, RFS_4096); SAFE_GOTO(p, "Could not allocate padded message");
 	octet *sig = o_new(L,RFS_4096); SAFE_GOTO(sig, "Could not create signature");
+	p = o_alloc(L, RFS_4096); SAFE_GOTO(p, "Could not allocate padded message");
+	RSA_octet_to_sk(octet_sk, &sk);
 	PKCS15(HASH_TYPE_RSA_4096,msg,p);
 	RSA_4096_DECRYPT(&sk, p, sig);
 end:
-	RSA_4096_PRIVATE_KEY_KILL(&sk);
+	zen_memory_zero(&sk, sizeof(sk));
 	o_free(L, octet_sk);
 	o_free(L, msg);
 	o_free(L, p);

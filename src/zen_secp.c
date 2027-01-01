@@ -36,6 +36,7 @@
 #include <zenroom.h>
 #include <zen_error.h>
 #include <zen_secp.h>
+#include <zen_memory.h>
 #include <zen_keyring_guard.h>
 #include <lua_functions.h>
 
@@ -53,9 +54,7 @@ int secp_oct_to_big(BIG_256_28 b, const octet *o) {
 	return 1;
 }
 
-octet *secp_big_to_oct(lua_State *L, const BIG_256_28 b) {
-	octet *o = o_new(L, SECP_BYTES);
-	if (!o) return NULL;
+static void secp_write_octet(octet *o, const BIG_256_28 b) {
 	char tmp[MODBYTES_256_28];
 	int i, n;
 	BIG_256_28_norm((chunk *)b);
@@ -67,6 +66,12 @@ octet *secp_big_to_oct(lua_State *L, const BIG_256_28 b) {
 	for (i = 0; i < n; i++)
 		((char *)o->val)[SECP_BYTES - n + i] = tmp[i];
 	o->len = SECP_BYTES;
+	zen_memory_zero(tmp, sizeof(tmp));
+}
+
+octet *secp_big_to_oct(lua_State *L, const BIG_256_28 b) {
+	octet *o = o_new(L, SECP_BYTES);
+	if(o) secp_write_octet(o, b);
 	return o;
 }
 
@@ -816,9 +821,9 @@ int secp_bip340_seckey_valid(const octet *o) {
 	BIG_256_28_fromBytesLen(d, (char *)o->val, SECP_BYTES);
 	BIG_256_28_copy(order, (chunk *)CURVE_Order_SECP256K1);
 	BIG_256_28_zero(zero);
-	if (BIG_256_28_comp(d, zero) == 0) return 0;
-	if (BIG_256_28_comp(d, order) >= 0) return 0;
-	return 1;
+	int valid = BIG_256_28_comp(d, zero) != 0 && BIG_256_28_comp(d, order) < 0;
+	zen_memory_zero(d, sizeof(d));
+	return valid;
 }
 
 void secp_bip340_scalar_negate(BIG_256_28 k) {
@@ -843,6 +848,8 @@ void secp_bip340_sign_response(BIG_256_28 s, const BIG_256_28 k,
 		BIG_256_28_sub(s, s, n);
 		BIG_256_28_norm(s);
 	}
+	zen_memory_zero(ed, sizeof(ed));
+	zen_memory_zero(ded, sizeof(ded));
 }
 
 void secp_bip340_challenge(BIG_256_28 e, const octet *hash32) {
@@ -982,9 +989,11 @@ end:
 static int lua_bip340_scalar_add(lua_State *L) {
 	BEGIN();
 	char *failed_msg = NULL;
-	const octet *oa = o_arg(L, 1); SAFE_GOTO(oa, ALLOCATE_OCT_ERR);
-	const octet *ob = o_arg(L, 2); SAFE_GOTO(ob, ALLOCATE_OCT_ERR);
+	const octet *oa = NULL, *ob = NULL;
+	oa = o_arg(L, 1); SAFE_GOTO(oa, ALLOCATE_OCT_ERR);
+	ob = o_arg(L, 2); SAFE_GOTO(ob, ALLOCATE_OCT_ERR);
 	SAFE_GOTO(oa->len == SECP_BYTES && ob->len == SECP_BYTES, "scalars must be 32 bytes");
+	octet *out = o_new(L, SECP_BYTES); SAFE_GOTO(out, CREATE_OCT_ERR);
 	BIG_256_28 a, b, n, s;
 	BIG_256_28_fromBytesLen(a, (char *)oa->val, SECP_BYTES);
 	BIG_256_28_fromBytesLen(b, (char *)ob->val, SECP_BYTES);
@@ -995,7 +1004,10 @@ static int lua_bip340_scalar_add(lua_State *L) {
 		BIG_256_28_sub(s, s, n);
 		BIG_256_28_norm(s);
 	}
-	secp_big_to_oct(L, s);
+	secp_write_octet(out, s);
+	zen_memory_zero(s, sizeof(s));
+	zen_memory_zero(a, sizeof(a));
+	zen_memory_zero(b, sizeof(b));
 end:
 	o_free(L, oa);
 	o_free(L, ob);
@@ -1016,9 +1028,11 @@ end:
 static int lua_bip340_scalar_mul(lua_State *L) {
 	BEGIN();
 	char *failed_msg = NULL;
-	const octet *oa = o_arg(L, 1); SAFE_GOTO(oa, ALLOCATE_OCT_ERR);
-	const octet *ob = o_arg(L, 2); SAFE_GOTO(ob, ALLOCATE_OCT_ERR);
+	const octet *oa = NULL, *ob = NULL;
+	oa = o_arg(L, 1); SAFE_GOTO(oa, ALLOCATE_OCT_ERR);
+	ob = o_arg(L, 2); SAFE_GOTO(ob, ALLOCATE_OCT_ERR);
 	SAFE_GOTO(oa->len == SECP_BYTES && ob->len == SECP_BYTES, "scalars must be 32 bytes");
+	octet *out = o_new(L, SECP_BYTES); SAFE_GOTO(out, CREATE_OCT_ERR);
 	BIG_256_28 a, b, n, p;
 	DBIG_256_28 dp;
 	BIG_256_28_fromBytesLen(a, (char *)oa->val, SECP_BYTES);
@@ -1026,7 +1040,11 @@ static int lua_bip340_scalar_mul(lua_State *L) {
 	BIG_256_28_copy(n, (chunk *)CURVE_Order_SECP256K1);
 	BIG_256_28_mul(dp, a, b);
 	BIG_256_28_dmod(p, dp, n);
-	secp_big_to_oct(L, p);
+	secp_write_octet(out, p);
+	zen_memory_zero(p, sizeof(p));
+	zen_memory_zero(a, sizeof(a));
+	zen_memory_zero(b, sizeof(b));
+	zen_memory_zero(dp, sizeof(dp));
 end:
 	o_free(L, oa);
 	o_free(L, ob);
@@ -1048,10 +1066,12 @@ static int lua_bip340_scalar_negate(lua_State *L) {
 	char *failed_msg = NULL;
 	const octet *ox = o_arg(L, 1); SAFE_GOTO(ox, ALLOCATE_OCT_ERR);
 	SAFE_GOTO(ox->len == SECP_BYTES, "scalar must be 32 bytes");
+	octet *out = o_new(L, SECP_BYTES); SAFE_GOTO(out, CREATE_OCT_ERR);
 	BIG_256_28 x;
 	BIG_256_28_fromBytesLen(x, (char *)ox->val, SECP_BYTES);
 	secp_bip340_scalar_negate(x);
-	secp_big_to_oct(L, x);
+	secp_write_octet(out, x);
+	zen_memory_zero(x, sizeof(x));
 end:
 	o_free(L, ox);
 	if (failed_msg) {
@@ -1072,9 +1092,11 @@ static int lua_bip340_challenge_reduce(lua_State *L) {
 	char *failed_msg = NULL;
 	const octet *oh = o_arg(L, 1); SAFE_GOTO(oh, ALLOCATE_OCT_ERR);
 	SAFE_GOTO(oh->len == SECP_BYTES, "hash must be 32 bytes");
+	octet *out = o_new(L, SECP_BYTES); SAFE_GOTO(out, CREATE_OCT_ERR);
 	BIG_256_28 e;
 	secp_bip340_challenge(e, oh);
-	secp_big_to_oct(L, e);
+	secp_write_octet(out, e);
+	zen_memory_zero(e, sizeof(e));
 end:
 	o_free(L, oh);
 	if (failed_msg) {

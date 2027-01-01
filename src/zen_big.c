@@ -29,6 +29,7 @@
 #include <amcl.h>
 
 #include <zen_octet.h>
+#include <zen_memory.h>
 #include <zen_big.h>
 #include <zen_ecp_factory.h> // for CURVE_Order
 
@@ -87,7 +88,7 @@ int _octet_to_big(lua_State *L, big *dst, const octet *src) {
 	int i;
 	zenroom_t *Z = zen_get_context(L);
 	if(src->len <= MODBYTES) { // big
-		big_init(L,dst);
+		if(big_init(L,dst) <= 0) return 0;
 		BIG_zero(dst->val);
 		// BIG *d = dst->val;
 		for(i=0; i<src->len; i++) {
@@ -95,7 +96,7 @@ int _octet_to_big(lua_State *L, big *dst, const octet *src) {
 			dst->val[0] += (int)(unsigned char) src->val[i];
 		}
 	} else if(src->len > MODBYTES && src->len <= MODBYTES<<1) {
-		dbig_init(L,dst);
+		if(dbig_init(L,dst) <= 0) return 0;
 		BIG_dzero(dst->dval);
 		for(i=0; i<src->len; i++) {
 			BIG_dshl(dst->dval,8);
@@ -113,8 +114,8 @@ int _octet_to_big(lua_State *L, big *dst, const octet *src) {
 void big_free(lua_State *L, big *b) {
 	zenroom_t *Z = zen_get_context(L);
 	if(b) {
-		if(b->dval) zfree(b->dval);
-		if(b->val) zfree(b->val);
+		zen_memory_free(b->dval, sizeof(DBIG));
+		zen_memory_free(b->val, sizeof(BIG));
 		zfree(b);
 	}
 }
@@ -154,11 +155,13 @@ big* big_arg(lua_State *L,int n) {
 		result->doublesize = big_ud->doublesize;
 		if(big_ud->val) {
 			big_init(L, result);
-			BIG_copy(result->val, big_ud->val);
+			if(result->val) BIG_copy(result->val, big_ud->val);
 		} else if(big_ud->dval) {
 			dbig_init(L, result);
-			BIG_dcopy(result->dval, big_ud->dval);
-			BIG_sducopy(result->dval, big_ud->dval);
+			if(result->dval) {
+				BIG_dcopy(result->dval, big_ud->dval);
+				BIG_sducopy(result->dval, big_ud->dval);
+			}
 		}
 		result->zencode_positive = big_ud->zencode_positive;
 		if(!result->val && !result->dval) {
@@ -190,10 +193,10 @@ big *big_dup(lua_State *L, big *s) {
 		return NULL;
 	}
 	if(s->doublesize) {
-		dbig_init(L,n);
+		if(dbig_init(L,n) <= 0) return NULL;
 		BIG_dcopy(n->dval, s->dval);
 	} else {
-		big_init(L,n);
+		if(big_init(L,n) <= 0) return NULL;
 		BIG_rcopy(n->val,s->val);
 	}
 	n->zencode_positive = s->zencode_positive;
@@ -809,19 +812,10 @@ static int big_isinteger(lua_State *L) {
 int big_destroy(lua_State *L) {
 	big *c = (big*)luaL_testudata(L, 1, "zenroom.big");
 	if(c) {
-		if(c->doublesize) {
-			if(c->dval) {
-				zfree(c->dval);
-				c->dval = NULL;
-			}
-			if(c->val) warning(L,"found leftover buffer while freeing double big");
-		} else {
-			if(c->val) {
-				zfree(c->val);
-				c->val = NULL;
-			}
-			if(c->dval) warning(L,"found leftover buffer while freeing big");
-		}
+		zen_memory_free(c->dval, sizeof(DBIG));
+		zen_memory_free(c->val, sizeof(BIG));
+		c->dval = NULL;
+		c->val = NULL;
 	}
 	return 0;
 }
@@ -883,6 +877,7 @@ int big_init(lua_State *L,big *n) {
 	if(!n->val && !n->dval) {
 		size_t size = sizeof(BIG);
 		n->val = (int*)zmalloc(size);
+		if(!n->val) return 0;
 		n->doublesize = 0;
 		n->len = MODBYTES;
 		return(size);
@@ -895,24 +890,21 @@ int dbig_init(lua_State *L,big *n) {
 	if(n->dval && n->doublesize) {
 		func(L,"ignoring superflous initialization of double big");
 		return(1); }
-	size_t size = sizeof(DBIG); //sizeof(DBIG); // modbytes * 2, aka n->len<<1
-	if(n->val && !n->doublesize) {
-		n->doublesize = 1;
-		n->dval = (int*)zmalloc(size);
-		// extend from big to double big
-		BIG_dscopy(n->dval,n->val);
-		zfree(n->val);
+	if(n->dval || (n->val && n->doublesize)) {
+		zerror(L, "anomalous state of double big number detected on initialization");
+		return -1;
+	}
+	chunk *wide = zmalloc(sizeof(DBIG));
+	if(!wide) return 0;
+	if(n->val) {
+		BIG_dscopy(wide, n->val);
+		zen_memory_free(n->val, sizeof(BIG));
 		n->val = NULL;
-		n->len = MODBYTES<<1;
 	}
-	if(!n->val || !n->dval) {
-		n->doublesize = 1;
-		n->dval = (int*)zmalloc(size);
-		n->len = MODBYTES<<1;
-		return(size);
-	}
-	zerror(L, "anomalous state of double big number detected on initialization");
-	return(-1);
+	n->dval = wide;
+	n->doublesize = 1;
+	n->len = MODBYTES << 1;
+	return sizeof(DBIG);
 }
 
 // give information about BIG numbers internal formats

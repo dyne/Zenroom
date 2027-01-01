@@ -33,6 +33,7 @@
 #include <ecdh_support.h> // AMCL
 
 #include <zen_error.h>
+#include <zen_memory.h>
 #include <encoding.h> // zenroom
 #include <zenroom.h>
 
@@ -50,7 +51,7 @@ int print_ctx_hex(char prefix, void *sh, int len) {
 	buf2hex(hash_ctx + 1, (const char *)sh, (const size_t)len);
 	hash_ctx[(len << 1) + 1] = 0x0; // null terminated string
 	_out("%s", hash_ctx);
-	free(hash_ctx);
+	zen_memory_free(hash_ctx, (size_t)len * 2 + 2);
 	return 0;
 }
 
@@ -140,6 +141,8 @@ int zenroom_hash_hex(const char *hash_type, const char *msg_hex) {
 	} else if (stderr_buf[0] != 0x0) {
 		_err("%s", stderr_buf);
 	}
+	zen_memory_zero(stdout_buf, sizeof(stdout_buf));
+	zen_memory_zero(stderr_buf, sizeof(stderr_buf));
 	return res;
 }
 
@@ -225,6 +228,8 @@ int zenroom_pbkdf2_hex(const char *hash_type,
 	} else if (stderr_buf[0] != 0x0) {
 		_err("%s", stderr_buf);
 	}
+	zen_memory_zero(stdout_buf, sizeof(stdout_buf));
+	zen_memory_zero(stderr_buf, sizeof(stderr_buf));
 	return res;
 }
 
@@ -258,10 +263,10 @@ int zenroom_hash_init(const char *hash_type) {
 		return FAIL();
 	}
 	if (print_ctx_hex(prefix, sh, len) == 1) {
-		free(sh);
+		zen_memory_free(sh, len);
 		return FAIL();
 	};
-	free(sh);
+	zen_memory_free(sh, len);
 	return OK();
 }
 
@@ -271,7 +276,8 @@ int zenroom_hash_update(const char *hash_ctx,
 	char *failed_msg = NULL;
 	api_warn_legacy_stream_hash();
 	register char prefix = hash_ctx[0];
-	register int len, c;
+	int len = 0;
+	int c;
 	char *sh = NULL;
 	int buffer_len = buffer_size >> 1;
 	char *hex_buf = malloc(buffer_len);
@@ -320,8 +326,8 @@ int zenroom_hash_update(const char *hash_ctx,
 		goto end;
 	};
 end:
-	if(hex_buf) free(hex_buf);
-	if(sh) free(sh);
+	zen_memory_free(hex_buf, buffer_len);
+	zen_memory_free(sh, len);
 	if(failed_msg) {
 		_err("%s :: %s", __func__, failed_msg);
 		return FAIL();
@@ -334,7 +340,7 @@ int zenroom_hash_final(const char *hash_ctx) {
 	char *failed_msg = NULL;
 	api_warn_legacy_stream_hash();
 	register char prefix = hash_ctx[0];
-	register int len;
+	int len = 0;
 	octet tmp = {0};
 	char *sh = NULL;
 	char *hash_result = malloc(90);
@@ -385,9 +391,9 @@ int zenroom_hash_final(const char *hash_ctx) {
 	OCT_tobase64(hash_result, &tmp);
 	_out("%s", hash_result);
 end:
-	if (sh) free(sh);
-	if (tmp.val) free(tmp.val);
-	if (hash_result) free(hash_result);
+	zen_memory_free(sh, len);
+	zen_memory_free(tmp.val, tmp.len);
+	zen_memory_free(hash_result, 90);
 	if (failed_msg) {
 		_err("%s :: %s", __func__, failed_msg);
 		return FAIL();
