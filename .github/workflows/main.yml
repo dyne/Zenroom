@@ -192,6 +192,11 @@ jobs:
           make clean
           make linux-lib ${arch} ${lib_compilers} RELEASE=1 CCACHE=1
           cp libzenroom.so zenroom-${{ matrix.arch }}-linux/
+          # The ARM64 runner audits RNG relocations in the objects linked into this library.
+          if [[ "${{ matrix.arch }}" == arm_64 ]]; then
+            mkdir zenroom-arm_64-linux/src
+            cp src/*.o zenroom-arm_64-linux/src/
+          fi
           zip -r           zenroom-${{ matrix.arch }}-linux.zip zenroom-${{ matrix.arch }}-linux
       - name: Upload artifact test-linux-${{ matrix.arch }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -235,6 +240,7 @@ jobs:
           cp zenroom-arm_64-linux/lua-exec      ./lua-exec
           cp zenroom-arm_64-linux/zenroom       ./zenroom
           cp zenroom-arm_64-linux/libzenroom.so ./libzenroom.so
+          cp zenroom-arm_64-linux/src/*.o src/
           # api test need milagro library to be built
           make -f build/posix.mk deps BUILD_DEPS=milagro
           # run tests
