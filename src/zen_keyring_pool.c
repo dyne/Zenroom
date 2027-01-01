@@ -527,9 +527,8 @@ bool zen_keyring_prepare_isolated_child(zenroom_t *Z) {
 void zen_keyring_wipe_isolated_child(zenroom_t *Z) {
 	struct keyring_owner *owner = (struct keyring_owner *)Z->keyring_pool;
 	if(!owner || !owner->isolated_child || !zen_keyring_enter(Z, ZEN_KEYRING_CLOSE)) _Exit(EXIT_FAILURE);
-	if(owner->workspace.buffer)
-		sfutil_overwrite(owner->workspace.buffer, owner->workspace.arena_size + ptr_align);
-	sfutil_overwrite(owner->pool.buffer, owner->pool.arena_size + ptr_align);
+	sfpool_wipe(&owner->workspace);
+	sfpool_wipe(&owner->pool);
 }
 #endif
 

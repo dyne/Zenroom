@@ -74,11 +74,12 @@ typedef struct __attribute__((aligned(struct_align))) sfpool_t {
   uint32_t total_bytes;
   uint32_t block_size;
   size_t arena_size;
+  uintptr_t owner_address; // Reject copies before reading their backing pointers.
 #ifdef PROFILING
   uint32_t *hits;
   uint32_t hits_total;
-  size_t   hits_bytes;
   uint32_t miss_total;
+  size_t   hits_bytes;
   size_t   miss_bytes;
   size_t   alloc_total;
 #endif
@@ -89,12 +90,22 @@ typedef struct __attribute__((aligned(struct_align))) sfpool_t {
 static_assert(sizeof(ptr_t) == sizeof(void*), "Unknown memory pointer size detected");
 #endif
 
+static inline bool sfpool_is_owner(const sfpool_t *pool) {
+  return pool != NULL && pool->owner_address == (uintptr_t)pool;
+}
+
+static inline size_t sfpool_backing_extent(const sfpool_t *pool) {
+  if (!sfpool_is_owner(pool) || !pool->buffer || !pool->arena_size ||
+      pool->arena_size > SIZE_MAX - ptr_align) return 0;
+  return pool->arena_size + ptr_align;
+}
+
 static inline uint32_t *sfpool_live_sizes(const sfpool_t *pool) {
   return (uint32_t *)(pool->data + pool->total_bytes);
 }
 
 static inline size_t sfpool_live_index(const sfpool_t *pool, const void *ptr) {
-  if (pool == NULL || pool->data == NULL || ptr == NULL) return SIZE_MAX;
+  if (!sfpool_is_owner(pool) || pool->data == NULL || ptr == NULL) return SIZE_MAX;
   uintptr_t addr = (uintptr_t)ptr;
   uintptr_t base = (uintptr_t)pool->data;
   if (addr < base) return SIZE_MAX;
@@ -286,8 +297,10 @@ static inline void sfutil_secfree(void *ptr, size_t size) {
 /**
  * @defgroup sfpool Pool API
  *
- * Keep one pool per thread or serialize access. Each request uses one
- * block. There is no heap fallback. Keep the system random source
+ * Keep each initialized sfpool_t at its original address. Pass a pointer
+ * to it instead of copying it. Use one pool per thread or serialize access.
+ * Each request uses one block. There is no heap fallback.
+ * Keep the system random source
  * available through teardown. If an overwrite fails, Sailfish exits
  * the native process or aborts the WebAssembly instance.
  * @{
@@ -329,6 +342,7 @@ static inline size_t sfpool_init(sfpool_t *pool, size_t nmemb, size_t blocksize)
   }
   memset(data + totalsize, 0, live_bytes);
   pool->buffer = buffer;
+  pool->owner_address = (uintptr_t)pool;
   pool->data = data;
   pool->arena_size = arena_size;
   pool->total_bytes  = totalsize;
@@ -348,17 +362,46 @@ static inline size_t sfpool_init(sfpool_t *pool, size_t nmemb, size_t blocksize)
 
 
 /**
- * @brief Overwrites the entire pool twice and releases its storage.
+ * @brief Wipes the pool before process exit without freeing its buffer.
  *
- * Stop all users first. Teardown invalidates every outstanding block.
- * Both passes cover live and free blocks, the size table and padding.
+ * Use this when the process can overwrite memory but cannot release it.
+ * Stop all users first. Two random passes cover every block, the size
+ * table and padding. All block pointers become invalid. The pool rejects
+ * further allocations. Only sfpool_teardown() can release the buffer.
+ *
+ * Normally call sfpool_teardown() alone. It already calls sfpool_wipe().
+ * NULL, zero-initialized, failed, wiped and torn-down pools are ignored.
+ * The pool structure itself must still exist.
+ *
+ * @param pool Original pool structure, or NULL.
+ */
+static inline void sfpool_wipe(sfpool_t *restrict pool) {
+  size_t extent = sfpool_backing_extent(pool);
+  if (!extent || !pool->data) return;
+  sfutil_overwrite(pool->buffer, extent);
+  // Keep only what teardown needs. The embedded free list is now random.
+  *pool = (sfpool_t){
+    .buffer = pool->buffer,
+    .arena_size = pool->arena_size,
+    .owner_address = (uintptr_t)pool
+  };
+}
+
+/**
+ * @brief Wipes the entire pool and releases its buffer.
+ *
+ * Stop all users first. Teardown automatically wipes the pool before
+ * releasing storage. There is no need to call sfpool_wipe() first.
+ * A previously wiped pool is released without another overwrite.
  * Passing NULL or a pool that was torn down or failed initialization is safe.
  *
  * @param pool Pointer to the memory pool structure to tear down.
  */
 static inline void sfpool_teardown(sfpool_t *restrict pool) {
-  if (pool == NULL) return;
-  sfutil_secfree(pool->buffer, pool->arena_size);
+  size_t extent = sfpool_backing_extent(pool);
+  if (!extent) return;
+  sfpool_wipe(pool);
+  sfpool_release_backing(pool->buffer, extent);
   memset(pool, 0, sizeof(*pool));
 }
 
@@ -375,7 +418,7 @@ static inline void sfpool_teardown(sfpool_t *restrict pool) {
  */
 static inline void *sfpool_malloc(void *restrict opaque, const size_t size) {
   sfpool_t *pool = (sfpool_t*)opaque;
-  if (pool == NULL || pool->data == NULL || size == 0) return NULL;
+  if (!sfpool_is_owner(pool) || pool->data == NULL || size == 0) return NULL;
   if (size > pool->block_size || pool->free_list == NULL) {
 #ifdef PROFILING
     sfpool_record_request(pool, size, false);

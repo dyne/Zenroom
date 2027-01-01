@@ -276,6 +276,40 @@ static void stop_span_overwrite(unsigned int passes) {
 	span_overwrite.count = 0;
 }
 
+#if defined(ARCH_LINUX)
+static void check_isolated_wipe(size_t block_size) {
+	zenroom_t vm = { .sfpool_blocknum = 2, .sfpool_blocksize = block_size };
+	assert(zen_keyring_pool_setup(&vm));
+	assert(zen_keyring_prepare_isolated_child(&vm));
+	struct keyring_owner *owner = (struct keyring_owner *)vm.keyring_pool;
+	sfpool_t *pools[] = { &owner->workspace, &owner->pool };
+	struct overwrite_span spans[2];
+	unsigned int count = 0;
+	assert(!!owner->workspace.buffer == (block_size < ZEN_KEYRING_MAX_WORKSPACE));
+	for(unsigned int i = 0; i < 2; i++) {
+		sfpool_t *pool = pools[i];
+		if(!pool->buffer) continue;
+		unsigned char *block = sfpool_malloc(pool, 32);
+		assert(block);
+		memset(block, 0x37, 32);
+		spans[count++] = (struct overwrite_span){
+			pool->buffer, pool->arena_size + ptr_align, pool->buffer[0]
+		};
+	}
+	start_span_overwrite(spans, count);
+	zen_keyring_wipe_isolated_child(&vm);
+	stop_span_overwrite(2 * count);
+	for(unsigned int i = 0; i < count; i++) {
+		for(size_t j = 0; j < spans[i].length; j++)
+			assert(spans[i].bytes[j] == 0x52 + 2 * i);
+	}
+	assert(!sfpool_malloc(&owner->pool, 1) && !sfpool_malloc(&owner->workspace, 1));
+	/* This test runs without seccomp, so it can release the wiped mappings. */
+	zen_keyring_pool_release(&vm);
+	assert(!vm.keyring_pool);
+}
+#endif
+
 static bool cache_session(void *context, const unsigned char *key, size_t length,
 			  const unsigned char *previous, unsigned char *scratch) {
 	const struct fixture *f = context;
@@ -569,6 +603,11 @@ int main(int argc, char **argv) {
 #if defined(__linux__) || defined(__EMSCRIPTEN__)
 	check_release_order(0, -1);
 	check_consumer_retirement();
+#if defined(ARCH_LINUX)
+	check_isolated_wipe(ZEN_KEYRING_BLOCK_SIZE);
+	check_isolated_wipe(ZEN_KEYRING_MAX_WORKSPACE);
+	puts("isolated child wiped the pool and optional workspace without unmapping");
+#endif
 #endif
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
 	for(int fail = 1; fail <= 2; fail++) {

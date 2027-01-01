@@ -185,14 +185,17 @@ up to 2 MiB.
 On Linux, `zenroom -s -z` must reserve workspace before enabling seccomp.
 If the block size is below 64 KiB, Zenroom reserves a separate 64 KiB
 workspace. Otherwise it uses one block from the keyring pool. Operations
-that exceed the available workspace fail.
+that exceed the available workspace fail. The filter blocks `munmap`,
+so the child calls `sfpool_wipe` on both pools before exit. Linux then
+reclaims the mappings. Normal VM shutdown uses `sfpool_teardown`, which
+already wipes the pool before releasing it.
 
 To test the pool with synthetic data, run `make check-keyring-pool` on Linux
 or `make -f build/wasm.mk check-keyring-pool` with Node and the WebAssembly
 toolchain.
 
 The vendored [Sailfish Pool](https://github.com/dyne/sailfish-pool) header comes
-from commit `23548eb2e46ea01673774d5e2d15efe9d8d250e3` and uses the
+from commit `bf33b2472d8b89164cb913729f9cbe8ad3ffe197` and uses the
 GPL-3.0-or-later license in `LICENSES/GPL-3.0-or-later.txt`.
 Run `sha256sum -c src/sfpool.sha256` from the repository root to verify the
 pin. Sailfish takes release entropy directly from the OS or JavaScript host.
