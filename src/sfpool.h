@@ -44,7 +44,9 @@
 #include <unistd.h> // for geteuid to switch protected memory map
 #include <sys/resource.h>
 #include <sys/mman.h>
-#if defined(__linux__) || defined(__APPLE__) || defined(__sun)
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonRandom.h>
+#elif defined(__linux__) || defined(__sun)
 #include <sys/random.h>
 #endif
 #endif
@@ -137,6 +139,9 @@ static inline bool sfutil_random_fill(uint8_t *dst, size_t size) {
       return 0;
     }
   }, dst, size) != 0;
+#elif defined(__APPLE__)
+  // CommonCrypto is available on both macOS and iOS.
+  return CCRandomGenerateBytes(dst, size) == kCCSuccess;
 #else
   while (size != 0) {
 #if defined(_WIN32)
@@ -188,14 +193,16 @@ static inline void sfpool_release_backing(void *ptr, size_t extent) {
 /** @endcond */
 
 /**
- * @defgroup sfutil Internal Utilities
+ * @defgroup sfutil Memory utilities
+ *
+ * Use sfutil_secalloc() and sfutil_secfree() together for a standalone
+ * buffer. Keep the original pointer and size until release. For blocks
+ * from sfpool_malloc(), use sfpool_free() instead.
  * @{
  */
 
 /**
- * @brief Zeroes out a block of memory.
- *
- * This function sets every byte in a block of memory to zero.
+ * @brief Writes zeros to a writable buffer without releasing it.
  *
  * @param ptr Pointer to the memory block to zero out.
  * @param size Size of the memory block in bytes.
@@ -206,7 +213,9 @@ static inline void sfutil_zero(void *ptr, uint32_t size) {
 }
 
 /**
- * @brief Rounds a pointer up to the next aligned address.
+ * @brief Rounds an address up to a multiple of `ptr_align`.
+ *
+ * Allow room for alignment and keep the original address for release.
  *
  * @param ptr Pointer to align.
  * @return Aligned pointer, or NULL if the address would wrap.
@@ -219,10 +228,11 @@ static inline void *sfutil_memalign(const void* ptr) {
 }
 
 /**
- * @brief Probes the random source and allocates backing memory.
+ * @brief Checks the random source and allocates a standalone buffer.
  *
  * The backing allocation includes `ptr_align` extra bytes for alignment.
- * Locking depends on the platform and its configured limits.
+ * Initialize the buffer before reading it. Successful allocation does
+ * not guarantee locked pages.
  *
  * @param size Size of the memory block to allocate.
  * @return Pointer to the allocated memory block, or NULL on failure.
@@ -257,7 +267,8 @@ static inline void *sfutil_secalloc(size_t size) {
 /**
  * @brief Overwrites the backing allocation twice with fresh random bytes and frees it.
  *
- * A failure to finish either pass terminates execution before platform release.
+ * Both passes include the alignment allowance. Failure to complete
+ * either pass exits the process or aborts the WebAssembly instance.
  *
  * @param ptr Raw pointer returned by `sfutil_secalloc`.
  * @param size Original size passed to `sfutil_secalloc`.
@@ -273,21 +284,27 @@ static inline void sfutil_secfree(void *ptr, size_t size) {
 
 
 /**
- * @defgroup sfpool High-Level API
+ * @defgroup sfpool Pool API
+ *
+ * Keep one pool per thread or serialize access. Each request uses one
+ * block. There is no heap fallback. Keep the system random source
+ * available through teardown. If an overwrite fails, Sailfish exits
+ * the native process or aborts the WebAssembly instance.
  * @{
  */
 
 /**
- * @brief Initializes a memory pool.
+ * @brief Reserves a fixed number of equal-sized blocks.
  *
- * This function initializes a memory pool with a specified number of blocks and block size.
- * The block size must be a power of two.
- * Tear down a live pool before initializing it again.
+ * The payload must fit in `UINT32_MAX` bytes. Allow an extra four bytes
+ * per block and `ptr_align` bytes per pool. Call sfpool_teardown() before
+ * reusing a pool structure. Reinitializing it would lose the old buffer.
  *
  * @param pool Pointer to the memory pool structure to initialize.
- * @param nmemb Number of blocks in the pool.
- * @param blocksize Size of each block in bytes.
- * @return Total size of the memory pool in bytes, or 0 on failure.
+ * @param nmemb Maximum simultaneous allocations, at least one.
+ * @param blocksize Power of two in bytes, at least `sizeof(void *)`.
+ * @return Payload size in bytes, or zero for invalid sizes, an unavailable
+ * random source or allocation failure.
  */
 static inline size_t sfpool_init(sfpool_t *pool, size_t nmemb, size_t blocksize) {
   if (pool == NULL) return 0;
@@ -331,9 +348,10 @@ static inline size_t sfpool_init(sfpool_t *pool, size_t nmemb, size_t blocksize)
 
 
 /**
- * @brief Tears down a memory pool.
+ * @brief Overwrites the entire pool twice and releases its storage.
  *
- * Both overwrite passes cover the entire backing allocation before release.
+ * Stop all users first. Teardown invalidates every outstanding block.
+ * Both passes cover live and free blocks, the size table and padding.
  * Passing NULL or a pool that was torn down or failed initialization is safe.
  *
  * @param pool Pointer to the memory pool structure to tear down.
@@ -345,9 +363,11 @@ static inline void sfpool_teardown(sfpool_t *restrict pool) {
 }
 
 /**
- * @brief Allocates memory from the pool.
+ * @brief Takes one block from the pool.
  *
- * Returns NULL for a zero or oversized request, or when all blocks are in use.
+ * Initialize the requested bytes before reading them. The block may
+ * still contain a free-list pointer. Release it with sfpool_free().
+ * Zero, oversize and exhausted requests return NULL.
  *
  * @param opaque Pointer to the memory pool structure.
  * @param size Size of the memory block to allocate.
@@ -375,11 +395,10 @@ static inline void *sfpool_malloc(void *restrict opaque, const size_t size) {
 
 
 /**
- * @brief Frees memory allocated from the pool.
+ * @brief Overwrites a whole block twice with fresh random bytes before reuse.
  *
- * Only the exact address of a live block in this pool is accepted. Both
- * passes cover its full capacity before the free list can reuse it.
- * Passing NULL has no effect.
+ * Pass the start of a live block from this pool. NULL, interior pointers
+ * and foreign addresses have no effect. Discard all aliases after release.
  *
  * @param opaque Pointer to the memory pool structure.
  * @param ptr Pointer to the memory block to free.
@@ -398,7 +417,7 @@ static inline void sfpool_free(void *restrict opaque, void *ptr) {
 
 
 /**
- * @brief Reallocates memory from the pool.
+ * @brief Resizes a live block in place.
  *
  * Passing NULL as the old pointer is equivalent to sfpool_malloc. A zero
  * size releases a live block and returns NULL. Resizing within the block's
@@ -410,7 +429,7 @@ static inline void sfpool_free(void *restrict opaque, void *ptr) {
  * @param opaque Pointer to the memory pool structure.
  * @param ptr Pointer to the memory block to reallocate.
  * @param size New size of the memory block.
- * @return Pointer to the reallocated memory block, or NULL on failure.
+ * @return A block pointer on success, NULL on failure or release.
  */
 static inline void *sfpool_realloc(void *restrict opaque, void *ptr, const size_t size) {
   sfpool_t *pool = (sfpool_t*)opaque;
@@ -451,10 +470,7 @@ static inline int sfpool_contains(void *restrict opaque, const void *ptr) {
 
 
 /**
- * @brief Prints the status of the memory pool.
- *
- * This function prints the current status of the memory pool, including the number of blocks,
- * block size, and profiling information (if enabled).
+ * @brief Prints block count, block size and enabled profiling counters to stderr.
  *
  * @param p Pointer to the memory pool structure.
  */
