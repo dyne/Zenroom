@@ -46,7 +46,7 @@
 #include <sys/mman.h>
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonRandom.h>
-#elif defined(__linux__) || defined(__sun)
+#elif defined(__sun) || (defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 28))
 #include <sys/random.h>
 #endif
 #endif
@@ -185,6 +185,10 @@ static inline bool sfutil_random_fill(uint8_t *dst, size_t size) {
 #elif defined(__APPLE__)
   // CommonCrypto is available on both macOS and iOS.
   return CCRandomGenerateBytes(dst, size) == kCCSuccess;
+#elif defined(__ANDROID__) && __ANDROID_API__ < 28
+  // Bionic exposes getrandom only from API 28 onward.
+  arc4random_buf(dst, size);
+  return true;
 #else
   while (size != 0) {
 #if defined(_WIN32)

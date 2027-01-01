@@ -208,7 +208,7 @@ or `make -f build/wasm.mk check-keyring-pool` with Node and the WebAssembly
 toolchain.
 
 The vendored [Sailfish Pool](https://github.com/dyne/sailfish-pool) header comes
-from commit `3d53b4124b3a7a0cd402a7a77a15cfdf60022f2b` and uses the
+from commit `654dd5212c7cfb323965576cbb7083c7134d6a1a` and uses the
 GPL-3.0-or-later license in `LICENSES/GPL-3.0-or-later.txt`.
 Run `sha256sum -c src/sfpool.sha256` from the repository root to verify the
 pin. Sailfish takes release entropy directly from the OS or JavaScript host.
