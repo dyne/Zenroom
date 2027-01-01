@@ -1,4 +1,5 @@
 import test from "ava";
+import Zenroom from "./zenroom.js";
 
 import {
   zencode_exec,
@@ -31,17 +32,6 @@ import { recipeExec } from "./index";
 const LEGACY_HASH_API_WARNING =
   "[DEPRECATED] The legacy direct hash API (`zenroom_hash_init`, `zenroom_hash_update`, `zenroom_hash_final`, `zenroom_hash`) is deprecated. Use the new direct hex API (`zenroom_hash_hex_tobuf` / `zenroom_hash_hex`, or `hashHex` in JavaScript).\n";
 
-const sanitizeZencodeParse = (result: string) => {
-  const parsedResult = JSON.parse(result);
-  parsedResult.invalid = parsedResult.invalid.map(([line, number, message]) => {
-    if (typeof message === 'string') {
-      message = message.replace(/\/zencode\.lua:\d+:/, '/zencode.lua:NNN:');
-    }
-    return [line, number, message];
-  });
-  return parsedResult;
-}
-
 //
 
 test("does exists", (t) => {
@@ -63,14 +53,34 @@ test("does parse data", async (t) => {
 test("does break gracefully", async (t) => {
   try {
     await zenroom_exec(`broken sapokdao`);
+    t.fail("Expected a Lua syntax error");
   } catch (e) {
     const lines = JSON.parse(e.logs);
-    t.true(
-      lines.includes(
-        `[!] [source 'broken sapokdao']:1: syntax error near 'sapokdao'`
-      )
-    );
+    t.true(lines.includes("[!] Lua syntax error"));
+    t.false(e.logs.includes("sapokdao"), "Syntax diagnostics repeated source");
   }
+});
+
+test("rejected JSON numbers stay out of Lua binding diagnostics and caught errors", async (t) => {
+  const marker = "897423612e999";
+  const input = JSON.stringify({ amount: marker }).replace(`"${marker}"`, marker);
+  const decode = `JSON.raw_decode('${input}')`;
+  try {
+    await zenroom_exec(decode);
+    t.fail("Expected the numeric overflow to fail");
+  } catch (error) {
+    t.true(error.logs.includes("JSON numeric parse/overflow rejected"));
+    t.false(error.logs.includes(marker), "Numeric input appeared in a binding log");
+    t.true(error.result.length === 0);
+  }
+  const checked = await zenroom_exec(`
+local ok, failure = pcall(function() ${decode} end)
+assert(not ok and failure:find("invalid number", 1, true))
+print(failure)
+`);
+  t.true(checked.result.includes("invalid number"));
+  t.false(checked.result.includes(marker), "Numeric input appeared in the caught error");
+  t.false(checked.logs.includes(marker), "Numeric input appeared in a binding log");
 });
 
 test("does handle empty zencode", async (t) => {
@@ -133,8 +143,10 @@ test("error format contains newlines", async (t) => {
 test("handle broken zencode", async (t) => {
   try {
     await zencode_exec(`sapodksapodk`);
+    t.fail("Expected invalid Zencode to fail");
   } catch (e) {
-    t.true(e.logs.includes(`Invalid Zencode prefix 1: 'sapodksapodk'`));
+    t.true(e.logs.includes("Invalid Zencode prefix 1"));
+    t.false(e.logs.includes("sapodksapodk"), "Parser diagnostics repeated source");
   }
 });
 
@@ -225,8 +237,9 @@ test("Unknown hash type", async (t) => {
   try {
     await zenroom_hash_init("invalidhash");
   } catch (e) {
-    t.true(e.logs.includes("zenroom_hash_init :: invalid hash type: invalidhash"), e.logs);
-    t.true(e.logs.includes(LEGACY_HASH_API_WARNING), e.logs);
+    t.true(e.logs.includes("zenroom_hash_init :: invalid hash type"));
+    t.true(e.logs.includes(LEGACY_HASH_API_WARNING));
+    t.false(e.logs.includes("invalidhash"), "Rejected algorithm appeared in diagnostics");
   }
 });
 
@@ -260,9 +273,46 @@ test("Use zenroom_hash with unknown hash function", async (t) => {
     );
     console.log(res)
   } catch (e) {
-    t.true(e.logs.includes("zenroom_hash_init :: invalid hash type: z"), e.logs);
+    t.true(e.logs.includes("zenroom_hash_init :: invalid hash type"));
     t.true(e.logs.includes(LEGACY_HASH_API_WARNING), e.logs);
   }
+});
+
+test("direct WASM hash and sign helpers omit rejected arguments", async (t) => {
+  const hashMarker = "CANARY_HASH_89!K";
+  for (const call of [
+    () => hashHex(hashMarker, "616263"),
+    () => pbkdf2Hex(hashMarker, "616263", "73616c74", 2, 32),
+  ]) {
+    try {
+      await call();
+      t.fail("Expected the unknown algorithm to fail");
+    } catch (error) {
+      t.true(error.logs.includes("invalid hash type"));
+      t.false(error.logs.includes(hashMarker), "Rejected algorithm appeared in diagnostics");
+      t.true(error.result.length === 0);
+    }
+  }
+
+  const signMarker = "CANARY_SIGN_48FJ";
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const callbacks: string[] = [];
+  const vm = await Zenroom({
+    print: (value: string) => stdout.push(value),
+    printErr: (value: string) => stderr.push(value),
+  });
+  vm.exec_ok = () => callbacks.push("ok");
+  vm.exec_error = () => callbacks.push("error");
+  vm.onAbort = () => callbacks.push("abort");
+  const status = vm.ccall("zenroom_sign_create", "number", ["string", "string", "string"],
+    ["eddsa", signMarker.padStart(64, "0"), "616263"]);
+  const logs = stderr.join("\n");
+  t.true(status !== 0);
+  t.deepEqual(callbacks.slice(0, 2), ["error", "abort"]);
+  t.true(stdout.length === 0);
+  t.true(logs.includes("api_sign ed25519_secret_key :: invalid hexadecimal input"));
+  t.false(logs.includes(signMarker), "Malformed signing input appeared in stderr");
 });
 
 test("Use zenroom_hash with small input", async (t) => {
@@ -500,12 +550,12 @@ test("parse contract with an invalid statement", async (t) => {
       [
         "  Given gibberish",
         2,
-        "/zencode.lua:NNN: Zencode line 2 pattern not found (given): Given gibberish",
+        "Zencode line 2 pattern not found (given)",
       ],
     ],
     ignored: [],
   };
-  const parsedResult = sanitizeZencodeParse(result);
+  const parsedResult = JSON.parse(result);
   t.deepEqual(parsedResult, expected);
 })
 
@@ -523,11 +573,11 @@ test("parse contract with more than one invalid statement", async (t) => {
       [
         "  Given gibberish",
         2,
-        "/zencode.lua:NNN: Zencode line 2 pattern not found (given): Given gibberish"
+        "Zencode line 2 pattern not found (given)"
       ],[
         "  When gibberish",
         4,
-        "/zencode.lua:NNN: Zencode line 4 pattern not found (when): When gibberish"
+        "Zencode line 4 pattern not found (when)"
       ],[
         "  some other stuff",
         5,
@@ -535,11 +585,11 @@ test("parse contract with more than one invalid statement", async (t) => {
       ],[
         "  Then gibberish",
         7,
-        "/zencode.lua:NNN: Zencode line 7 pattern not found (then): Then gibberish"
+        "Zencode line 7 pattern not found (then)"
       ]
     ]
   }
-  const parsedResult = sanitizeZencodeParse(result);
+  const parsedResult = JSON.parse(result);
   t.deepEqual(parsedResult, expected);
 });
 
@@ -604,7 +654,7 @@ test("parse contract with multiple ignore and invalid statements", async (t) => 
       [
         '  When gibberish',
         6,
-        '/zencode.lua:NNN: Zencode line 6 found invalid statement out of given or then phase: When gibberish',
+        'Zencode line 6 found invalid statement out of given or then phase',
       ],[
         '  Not a real statement',
         7,
@@ -616,7 +666,7 @@ test("parse contract with multiple ignore and invalid statements", async (t) => 
       ]
     ]
   }
-  const parsedResult = sanitizeZencodeParse(result);
+  const parsedResult = JSON.parse(result);
   t.deepEqual(parsedResult, expected);
 })
 
@@ -635,7 +685,8 @@ test("strict parse of contract", async (t) => {
     Is it clear?
     Then gibberish`);
   } catch(error) {
-    t.true(error.logs.includes('Zencode line 6 found invalid statement out of given or then phase: When gibberish'));
+    t.true(error.logs.includes('Zencode line 6 found invalid statement out of given or then phase'));
+    t.false(error.logs.includes('When gibberish'), "Parser diagnostics repeated source");
   }
 })
 

@@ -290,7 +290,7 @@ local function _validate_claim_ldp_vc(claim, cred)
 
     local root = _map_to_type(_check_path(path, cred[path[1]]))
     if root == nil then
-        warn("Credential does not have the required path: " .. table.concat(path, '.'))
+        warn("Credential does not have the required path")
         return false
     end
     if values and #values > 0 then
@@ -302,7 +302,7 @@ local function _validate_claim_ldp_vc(claim, cred)
             end
         end
         if not value_found then
-            warn("Credential value does not match any of the required values for path: " .. table.concat(path, '.'))
+            warn("Credential value does not match any of the required values")
             return false
         end
     end
@@ -360,7 +360,7 @@ DCQL.check_fn.ldp_vc = function(cred, string_query, out)
                     end
                 end
                 if found == nil then
-                    warn("Claim id in claim_sets not found in claims: " .. claim_id)
+                    warn("Claim id in claim_sets not found in claims")
                     goto continue_set
                 end
                 table.insert(claims, found)
@@ -402,7 +402,7 @@ local function _validate_claim_dcsdjwt(parsed, claim, selected_disclosures)
                         end
                     end
                     if not ok then
-                        warn("Credential value does not match required values for path: " .. table.concat(path, '.'))
+                        warn("Credential value does not match required values")
                         return false
                     end
                 end
@@ -414,7 +414,7 @@ local function _validate_claim_dcsdjwt(parsed, claim, selected_disclosures)
     -- Try matching in payload
     local root = _map_to_type(_check_path(path, parsed.payload[path[1]]))
     if root == nil then
-        warn("Credential does not have the required path: " .. table.concat(path, '.'))
+        warn("Credential does not have the required path")
         return false
     end
     if values and #values > 0 then
@@ -423,7 +423,7 @@ local function _validate_claim_dcsdjwt(parsed, claim, selected_disclosures)
                 return true
             end
         end
-        warn("Credential value does not match required values for path: " .. table.concat(path, '.'))
+        warn("Credential value does not match required values")
         return false
     end
     return true
@@ -436,7 +436,7 @@ DCQL.check_fn['dc+sd-jwt'] = function(cred, string_query, out)
     local cred_vct <const> = (parsed_cred.payload.vct or parsed_cred.payload.type):string()
     local vct_values <const> = string_query.meta.vct_values
     if not _contains(vct_values, cred_vct) then
-        warn("Invalid credential, vct does not match: " .. cred_vct .. " not in [" .. table.concat(vct_values, ", ") .. "]")
+        warn("Invalid credential, vct does not match")
         return false
     end
     -- not expired
@@ -460,7 +460,7 @@ DCQL.check_fn['dc+sd-jwt'] = function(cred, string_query, out)
                     end
                 end
                 if found == nil then
-                    warn("Claim id in claim_sets not found in claims: " .. claim_id)
+                    warn("Claim id in claim_sets not found in claims")
                     goto continue_set
                 end
                 table.insert(claims, found)

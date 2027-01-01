@@ -134,7 +134,7 @@ end
 Then("nothing", function() return end) -- nop to terminate if
 
 Then("print string ''", function(k)
-	ZEN:crumb()
+	ZEN:ftrace('print')
 	if not OUT.output then
 		OUT.output = {}
 	end

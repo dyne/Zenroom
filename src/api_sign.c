@@ -148,7 +148,7 @@ static char* hex2buf_alloc(const char *name, const char *hex, size_t *size) {
 	}
 	if(hex2buf(out,hex) < 0) {
 		free(out);
-		_err("api_sign %s :: cannot do hex2buf %s",name,hex);
+		_err("api_sign %s :: invalid hexadecimal input", name);
 		return NULL;
 	};
 	if(*size<=0) *size = hexlen;

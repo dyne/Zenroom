@@ -72,9 +72,6 @@ local function pick(what, conv)
 			luatype(raw) .. ' ' .. (conv or name or '(nil)')) end
    ZEN.TMP.name = name
    assert(ZEN.OK)
-   if DEBUG > 1 then
-	  ZEN.ftrace('pick found ' .. name .. '('..ZEN.TMP.zentype..')')
-   end
 end
 
 ---
@@ -119,9 +116,6 @@ local function pickin(section, what, conv, fail)
    ZEN.TMP.name = name
    ZEN.TMP.root = section
    assert(ZEN.OK)
-   if DEBUG > 1 then
-      ZEN.ftrace('pickin found ' .. name .. ' in ' .. section)
-   end
 end
 
 

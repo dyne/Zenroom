@@ -103,7 +103,7 @@ and I enter 'non existing key' with pointer
 Then print 'pointer'
 EOF
     run $ZENROOM_EXECUTABLE -z -a pointer_fails.data pointer_fails_dict.zen
-    assert_line --partial 'Cannot find not a dict key in pointer'
+    assert_line --partial 'Cannot find key in pointer'
 }
 
 @test "move and copy statements" {

@@ -472,7 +472,7 @@ When I create the 'schnorr' public key from did document 'didDocument'
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z -a did_document.json pk_from_doc_not_exist.zen
-    assert_line --partial 'schnorr_public_key not found in the did document didDocument'
+    assert_line --partial 'Public key not found in the DID document'
 }
 
 @test "verify the did document named 'did_document' is signed by 'signer_did_document'" {
@@ -664,7 +664,7 @@ When I verify the did document named 'did_document' is signed by 'not_signer_did
 Then print the string 'should not be verified'
 EOF
     run $ZENROOM_EXECUTABLE -z -a did_documents.json verify_wrong_did_doc.zen
-    assert_line --partial 'The signer id in proof is different from the one in not_signer_did_document'
+    assert_line --partial 'The signer id in proof is different from the signer DID document'
 }
 @test "JWT HS256 creation" {
     cat <<EOF | save_asset jwt_hs256.data

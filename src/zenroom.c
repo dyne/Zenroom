@@ -88,8 +88,8 @@ extern void zen_add_random(lua_State *L);
 //////////////////////////////////////////////////////////////
 
 int zen_lua_panic (lua_State *L) {
-	lua_writestringerror("PANIC: unprotected error in call to Lua API (%s)\n",
-	                     lua_tostring(L, -1));
+	(void)L;
+	lua_writestringerror("%s\n", "PANIC: unprotected error in call to Lua API");
 	return 0;  /* return to Lua to abort */
 }
 
@@ -165,8 +165,7 @@ static int zen_init_pmain(lua_State *L) {
 	if(Z->scope == SCOPE_GIVEN) {
 		if(luaL_dostring(L, "CONF.exec.scope='given'\n"
 				    "CONF.parser.strict_match=false\n"
-				    "CONF.missing.fatal=false\n"
-				    "CONF.debug.format='compact'"))
+				    "CONF.missing.fatal=false"))
 			return lua_error(L);
 	} else if(luaL_dostring(L, "CONF.exec.scope='full'")) {
 		return lua_error(L);
@@ -287,8 +286,7 @@ zenroom_t *zen_init_extra(const char *conf, const char *keys, const char *data,
 			(status == LUA_ERRMEM) ? "Memory allocation error at initalization" :
 			(status == LUA_ERRERR) ? "Error handler fault at initalization" :
 			"Unknown error at initalization";
-		zerror(ZZ->lua, "%s: %s\n    %s", __func__, _err,
-		      lua_tostring(ZZ->lua, 1)); // lua's traceback string
+		zerror(ZZ->lua, "%s: %s", __func__, _err);
 		goto fail;
 	}
 	return ZZ;
@@ -328,15 +326,51 @@ void zen_teardown(zenroom_t *ZZ) {
 struct zen_exec_args {
 	const char *script;
 	const char *stage_error;
+	const char *safe_detail;
 	const struct zen_keyring_request_inputs *inputs;
 	struct zen_keyring_ingress ingress;
 	struct zen_keyring_path_part *route_path;
 	bool zencode;
+	bool reported_stage;
 	lua_Hook hook;
 	int hook_mask;
 	int hook_count;
 	int gc_running;
 };
+
+static int report_zencode_error(lua_State *L) {
+	lua_getglobal(L, "ZEN");
+	lua_getfield(L, -1, "report_diagnostic");
+	lua_pushvalue(L, -2);
+	lua_pushvalue(L, 1);
+	lua_pushvalue(L, 2);
+	lua_call(L, 3, 0);
+	return 0;
+}
+
+static bool report_zencode_failure(lua_State *L, const char *stage) {
+	/* Logging is best effort, for example when the caller's error buffer is
+	 * full. A logging failure must never replace the original error. */
+	if(!lua_checkstack(L, 3)) return false;
+	lua_pushcfunction(L, report_zencode_error);
+	lua_pushvalue(L, -2);
+	lua_pushstring(L, stage);
+	if(lua_pcall(L, 2, 0, 0) == LUA_OK) return true;
+	lua_pop(L, 1);
+	return false;
+}
+
+static const char *lua_diagnostic_detail(lua_State *L) {
+	static const char full[] = "No space left in output buffer";
+	size_t length;
+	const char *message = lua_tolstring(L, -1, &length);
+	if(length < sizeof full - 1) return NULL;
+	size_t prefix = length - (sizeof full - 1);
+	/* luaL_error may prepend a source location. Return only the fixed reason. */
+	if((prefix == 0 || (prefix >= 2 && !memcmp(message + prefix - 2, ": ", 2))) &&
+	   !memcmp(message + prefix, full, sizeof full - 1)) return full;
+	return NULL;
+}
 
 static struct zen_exec_args *take_exec_args(lua_State *L) {
 	struct zen_exec_args *args;
@@ -375,6 +409,8 @@ static void check_ingress_globals(lua_State *L) {
 static void check_ingress_parser(lua_State *L, int snapshot) {
 	static const char *const fields[][4] = {
 		{"ZEN"}, {"ZEN", "begin"}, {"ZEN", "parse"}, {"ZEN", "run"}, {"ZEN", "keyring_input_plan"}, {"debug"},
+		{"ZEN", "report_diagnostic"}, {"ZEN", "diagnostic_reason"}, {"ZEN", "diagnostic_message"},
+		{"ZEN", "keyring_diagnostic_reason"},
 		{"ZEN", "keyring_init"}, {"ZEN", "keyring_create"}, {"ZEN", "keyring_lookup"},
 		{"ZEN", "keyring_source_count"}, {"ZEN", "keyring_source_ref"}, {"ZEN", "keyring_cursor"}, {"ZEN", "keyring_retire"},
 		{"ZEN", "keyring_record_private_jwk"}, {"ZEN", "keyring_pending_output"},
@@ -617,6 +653,8 @@ static void push_ingress(lua_State *L, struct zen_exec_args *args) {
 	free(args->route_path);
 	args->route_path = NULL;
 	if(result != ZEN_KEYRING_OK) {
+		args->safe_detail = result == ZEN_KEYRING_DUPLICATE
+			? "Object name collision in guarded input" : "Guarded Zencode input was rejected";
 		if(result == ZEN_KEYRING_DUPLICATE) luaL_error(L, "Object name collision in guarded input");
 		luaL_error(L, "Guarded Zencode input was rejected (%d)", result);
 	}
@@ -673,10 +711,16 @@ static int zen_exec_pmain(lua_State *L) {
 	else lua_pushnil(L);
 	lua_rawset(L, -3);
 	lua_pop(L, 1);
-	if(!args->script) return luaL_error(L, "NULL string as script argument");
-	if(!*args->script) return luaL_error(L, "Empty string as script argument");
+	if(!args->script || !*args->script) {
+		args->safe_detail = args->script ? "Empty string as script argument" : "NULL string as script argument";
+		return luaL_error(L, "%s", args->safe_detail);
+	}
 	if(!args->zencode) {
-		if(luaL_loadstring(L, args->script) != LUA_OK) return lua_error(L);
+		int status = luaL_loadstring(L, args->script);
+		if(status != LUA_OK) {
+			if(status == LUA_ERRSYNTAX) args->safe_detail = "Lua syntax error";
+			return lua_error(L);
+		}
 		lua_call(L, 0, LUA_MULTRET);
 		return lua_gettop(L);
 	}
@@ -725,7 +769,10 @@ static int zen_exec_pmain(lua_State *L) {
 			push_ingress(L, args);
 			nargs = 1;
 		}
-		lua_call(L, nargs, 0);
+		if(lua_pcall(L, nargs, 0, 0) != LUA_OK) {
+			args->reported_stage = report_zencode_failure(L, args->stage_error);
+			return lua_error(L);
+		}
 	}
 	return 0;
 }
@@ -768,10 +815,11 @@ static int zen_exec_protected(zenroom_t *Z, const char *script, bool zencode,
 		func(L, "%s", zencode ? "Zencode successfully executed" : "Lua script successfully executed");
 		Z->exitcode = SUCCESS;
 	} else {
-		const char *error = lua_gettop(L) > top && lua_type(L, -1) == LUA_TSTRING
-			? lua_tostring(L, -1) : "Lua execution failed";
-		zerror(L, "%s", args.stage_error);
-		zerror(L, "%s", error);
+		if(!args.reported_stage) zerror(L, "%s", args.stage_error);
+		const char *detail = args.safe_detail;
+		if(!detail && !zencode && lua_gettop(L) > top && lua_type(L, -1) == LUA_TSTRING)
+			detail = lua_diagnostic_detail(L);
+		if(detail) zerror(L, "%s", detail);
 		lua_settop(L, top);
 		if(!zencode) zerror(L, "Execution aborted");
 		if(zencode || Z->exitcode == SUCCESS) Z->exitcode = ERR_GENERIC;
@@ -1025,7 +1073,7 @@ int zencode_valid_code(const char *script, const char *conf, const int strict) {
 	lua_getglobal(Z->lua, "ZEN");
 	if (lua_pcall(Z->lua, 1, 0, 0) != LUA_OK) {
 		zerror(Z->lua, "Zencode init error");
-		zerror(Z->lua, "%s", lua_tostring(Z->lua, -1));
+		report_zencode_failure(Z->lua, NULL);
 		Z->exitcode = ERR_GENERIC;
 	} else {
 		// ZEN:parse(script)
@@ -1035,7 +1083,7 @@ int zencode_valid_code(const char *script, const char *conf, const int strict) {
 		lua_pushstring(Z->lua, (char*)script);
 		if (lua_pcall(Z->lua, 2, 1, 0) != LUA_OK) {
 			zerror(Z->lua, "Zencode parse error");
-			zerror(Z->lua, "%s", lua_tostring(Z->lua, -1));
+			report_zencode_failure(Z->lua, NULL);
 			Z->exitcode = ERR_GENERIC;
 		} else {
 			const char * res = lua_tostring(Z->lua, -1);
@@ -1084,8 +1132,7 @@ int zencode_get_statements(const char *scenario) {
 		"  Foreach = ZEN.foreach_steps })";
 	int ret = luaL_dostring(Z->lua, zscript);
 	if(ret) {
-		zerror(Z->lua, "Zencode execution error\n");
-		zerror(Z->lua, "%s", lua_tostring(Z->lua, -1));
+		zerror(Z->lua, "Zencode statement discovery error");
 		Z->exitcode = ERR_GENERIC;
 	} else {
 		lua_getglobal(Z->lua, "STATEMENTS");

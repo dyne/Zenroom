@@ -1,5 +1,6 @@
 load ../bats_setup
 load ../bats_zencode
+load ../diagnostic_assertions.bash
 
 @test "Execute zencode-exec empty script without inputs" {
 	# empty conf
@@ -91,34 +92,28 @@ EOF
 }
 
 @test "Check heap dump in zencode-exec is compact (base64)" {
-
-	echo "rngseed=hex:00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" > zencode_exec_stdin
-
-	cat <<EOF | base64 -w0 >> zencode_exec_stdin
+    cat > "$TMP/random.zen" <<'EOF'
 Given nothing
 When I create the random object of '256' bits
 and debug
 Then print the 'random object'
-
 EOF
-	echo >> zencode_exec_stdin
-
-	echo >> zencode_exec_stdin # keys
-	echo >> zencode_exec_stdin # data
-    echo >> zencode_exec_stdin # extra
-    echo >> zencode_exec_stdin # context
-
-	echo > $TMP/out
-	cat zencode_exec_stdin | ${ZENCODE_EXECUTABLE} 2>>full.json 1>>full.json
-
-	awk '/J64 HEAP:/ {print(substr($3,1,length($3)-2))}' full.json | sed 's/",//' | base64 -d > $TMP/out
-    save_output heap.json
-#	assert_output '{"CACHE":[],"CODEC":{"random_object":{"encoding":"def","name":"random_object","zentype":"e"}},"GIVEN_data":[],"THEN":[],"WHEN":{"random_object":"XdjAYj+RY95+uyYMI8fR3+fmP5LyQaN54vyTTVKxZyA="}}'
-    assert_line --partial 'random_object = octet[32] 5dd8c0623f9163de7ebb260c23c7d1dfe7e63f92f241a379e2fc934d52b16720'
-	>&3 echo
-	awk '/J64 TRACE:/ {print(substr($3,1,length($3)-2))}' full.json | sed 's/",//' | base64 -d > $TMP/out
-	save_output trace.json
-	assert_output '["+1  Given nothing","+2  When I create the random object of '"'"'256'"'"' bits","+3  and debug"]'
+    local seed expected hex
+    printf -v seed '%0128d' 0
+    diagnostic_binding "debug=2,rngseed=hex:$seed" "$TMP/random.zen"
+    [[ $diagnostic_status == 0 ]]
+    diagnostic_compact
+    diagnostic_metadata 'random_object = "<zenroom.octet>"'
+    jq -es '. == [["+1  given nothing", "+2  when create random object of \u0027\u0027 bits",
+        "+3  when debug"]]' "$TMP/trace" >/dev/null 2>&1
+    expected='XdjAYj+RY95+uyYMI8fR3+fmP5LyQaN54vyTTVKxZyA='
+    jq -e --arg expected "$expected" '.random_object == $expected' "$TMP/stdout" >/dev/null 2>&1
+    hex=$(printf '%s' "$expected" | base64 -d | od -An -v -tx1 | tr -d '[:space:]')
+    if diagnostic_matches_marker "$expected" "$TMP/stderr" "$TMP/decoded" ||
+       diagnostic_matches_marker "$hex" "$TMP/stderr" "$TMP/decoded"; then
+        echo 'Explicitly printed octets appeared in diagnostics'
+        return 1
+    fi
 }
 
 @test "Execute zencode-exec with all stdin inputs including extra" {

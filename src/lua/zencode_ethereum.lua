@@ -50,7 +50,7 @@ local function import_eth_address_f(str_add)
     local oct_add = O.from_hex(str_add)
     local check = ETH.checksum_encode(oct_add)
     if check ~= str_add then
-        I.warn("Invalid encoding for ethereum address. Expected encoding: " .. check)
+        warn("Invalid encoding for ethereum address: expected a checksummed address")
     end
     return oct_add
 end

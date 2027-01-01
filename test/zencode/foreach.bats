@@ -384,7 +384,7 @@ EndForeach
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z invalid_single_endforeach.zen
-    assert_line --partial "Ivalid loop closing at line 2: nothing to be closed"
+    assert_line --partial "Invalid loop closing at line 2: nothing to be closed"
 }
 
 @test "Detect multiple open but not closed foreach loop" {

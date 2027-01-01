@@ -66,9 +66,8 @@ When("seed random with ''",
      function(seed)
          local s = have(seed)
          zencode_assert(iszen(type(s)), "New random seed is not a valid zenroom type: "..seed)
-         local fingerprint = random_seed(s:octet()) -- pass the seed for srand init
+         random_seed(s:octet())
          act("New random seed of "..#s.." bytes")
-         xxx("New random fingerprint: "..fingerprint:hex())
      end
 )
 

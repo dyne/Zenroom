@@ -119,7 +119,7 @@ EOF
 @test "ZENCODE API :: zenroom_exec exits cleanly on invalid config" {
     run env LD_LIBRARY_PATH=$R ./zenroom_exec "print('ok')" "logfmt=bogus" "" "" "" ""
     [ "$status" -ne 0 ]
-    assert_line --partial "Error parsing configuration: logfmt=bogus"
+    [[ $output == *"Error parsing configuration"* && $output != *"logfmt=bogus"* ]]
     assert_line --partial "Zenroom initialisation failed."
     assert_line --partial "Abort on error code"
 }
@@ -144,24 +144,24 @@ EOF
     conf="rngseed=hex:${seed}"
     run env LD_LIBRARY_PATH=$R ./zenroom_exec "print('ok')" "$conf" "" "" "" ""
     [ "$status" -ne 0 ]
-    assert_line --partial "Invalid hex digit in rngseed: g"
-    assert_line --partial "Error parsing configuration: $conf"
+    [[ $output == *"Invalid hex digit in rngseed"* && $output != *"$seed"* ]]
+    assert_line --partial "Error parsing configuration"
     assert_line --partial "Zenroom initialisation failed."
 }
 
 @test "ZENCODE API :: zenroom_exec rejects malformed maxiter cleanly" {
     run env LD_LIBRARY_PATH=$R ./zenroom_exec "print('ok')" "maxiter=dec:12a" "" "" "" ""
     [ "$status" -ne 0 ]
-    assert_line --partial "Invalid digit in maxiter: a"
-    assert_line --partial "Error parsing configuration: maxiter=dec:12a"
+    [[ $output == *"Invalid digit in maxiter"* && $output != *"maxiter=dec:12a"* ]]
+    assert_line --partial "Error parsing configuration"
     assert_line --partial "Zenroom initialisation failed."
 }
 
 @test "ZENCODE API :: zenroom_exec rejects malformed maxmem cleanly" {
     run env LD_LIBRARY_PATH=$R ./zenroom_exec "print('ok')" "maxmem=dec:12a" "" "" "" ""
     [ "$status" -ne 0 ]
-    assert_line --partial "Invalid digit in maxmem: a"
-    assert_line --partial "Error parsing configuration: maxmem=dec:12a"
+    [[ $output == *"Invalid digit in maxmem"* && $output != *"maxmem=dec:12a"* ]]
+    assert_line --partial "Error parsing configuration"
     assert_line --partial "Zenroom initialisation failed."
 }
 

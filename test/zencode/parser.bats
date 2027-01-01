@@ -34,7 +34,7 @@ and I don't know what I am doing
 EOF
 }
 
-@test "Zencode pattern not found: 0YOUI4qhIeXmIpyK" {
+@test "Invalid Zencode prefix reports its line without the source" {
     cat <<EOF > $TMP/error1.zen
 rule check version 1.0.0
 Scenario credential: issuer keygen
@@ -43,7 +43,8 @@ Given that I am known as 'MadHatter'
 Then print 'Success' 'OK'
 EOF
     run $ZENROOM_EXECUTABLE -z $TMP/error1.zen
-    assert_line --partial "Invalid Zencode prefix 4: '0YOUI4qhIeXmIpyK'"
+    assert_line --partial "Invalid Zencode prefix 4"
+    [[ $output != *0YOUI4qhIeXmIpyK* ]]
 }
 
 
@@ -56,7 +57,8 @@ and 0YOUI4qhIeXmIpyK
 Then print 'Success' 'OK'
 EOF
     run $ZENROOM_EXECUTABLE -z $TMP/error2.zen
-    assert_line --partial 'Zencode line 4 pattern not found (given): and 0YOUI4qhIeXmIpyK'
+    assert_line --partial 'Zencode line 4 pattern not found (given)'
+    [[ $output != *0YOUI4qhIeXmIpyK* ]]
 }
 
 
@@ -70,7 +72,7 @@ and this should fail or 'rule unknown ignore'
 Then print my 'issuer keypair'
 EOF
     run $ZENROOM_EXECUTABLE -z $TMP/error3.zen
-    assert_line --partial "Zencode line 5 pattern not found (when): and this should fail or 'rule unknown ignore'"
+    assert_line --partial "Zencode line 5 pattern not found (when)"
 }
 
 @test "Zencode line 10 pattern not found: should fail" {
@@ -88,7 +90,7 @@ and this should fail or 'rule unknown ignore'
 Then print my 'issuer keypair'
 EOF
     run $ZENROOM_EXECUTABLE -z $TMP/error3.zen
-    assert_line --partial "Zencode line 10 pattern not found (when): and this should fail or 'rule unknown ignore'"
+    assert_line --partial "Zencode line 10 pattern not found (when)"
 }
 
 @test "JSON duplicate keys are rejected" {
@@ -108,5 +110,5 @@ EOF
 EOF
     run $ZENROOM_EXECUTABLE -z -a $TMP/duplicate_keys.json $TMP/duplicate_keys.zen
     assert_failure
-    assert_line --partial "duplicate key 'k'"
+    assert_line --partial "JSON duplicate key"
 }

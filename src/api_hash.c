@@ -116,7 +116,7 @@ int zenroom_hash_hex_tobuf(const char *hash_type, const char *msg_hex,
 	}
 	if (!api_hash_type_is_safe(hash_type)) {
 		if (stderr_buf && stderr_len > 0) {
-			snprintf(stderr_buf, stderr_len, "%s :: invalid hash type: %s", __func__, hash_type);
+			snprintf(stderr_buf, stderr_len, "%s :: invalid hash type", __func__);
 		}
 		if (stdout_buf && stdout_len > 0) stdout_buf[0] = 0x0;
 		return FAIL();
@@ -191,7 +191,7 @@ int zenroom_pbkdf2_hex_tobuf(const char *hash_type,
 	}
 	if (!api_hash_type_is_safe(hash_type)) {
 		if (stderr_buf && stderr_len > 0) {
-			snprintf(stderr_buf, stderr_len, "%s :: invalid hash type: %s", __func__, hash_type);
+			snprintf(stderr_buf, stderr_len, "%s :: invalid hash type", __func__);
 		}
 		if (stdout_buf && stdout_len > 0) stdout_buf[0] = 0x0;
 		return FAIL();
@@ -254,7 +254,7 @@ int zenroom_hash_init(const char *hash_type) {
 		}
 		HASH256_init((hash256 *)sh); // amcl init
 	} else {
-		_err("%s :: invalid hash type: %s", __func__, hash_type);
+		_err("%s :: invalid hash type", __func__);
 		return FAIL();
 	}
 	if (print_ctx_hex(prefix, sh, len) == 1) {

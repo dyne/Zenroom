@@ -73,7 +73,7 @@ EOF
     run --separate-stderr "$ZENROOM_EXECUTABLE" -z -k "$TMP/password.json" -a "$TMP/missing.json" "$TMP/decrypt.zen"
     assert_failure
     assert_output ""
-    [[ "$stderr" == *"Key not found in object conversion: checksum"* ]]
+    [[ "$stderr" == *"Key not found in object conversion"* ]]
     [[ "$stderr" != *"my_secret_word"* ]]
 }
 

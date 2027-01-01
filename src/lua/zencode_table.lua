@@ -148,7 +148,6 @@ When("remove '' from ''", function(ele,from)
     elseif codec.zentype == 'a' then
         _when_remove_array(ele, from)
     else
-        I.warn({ CODEC = codec})
         error("Invalid codec registration for target: "..from)
     end
 end)
@@ -293,7 +292,7 @@ When("enter '' with pointer", function(key_name)
         key_s = tonumber(key_s)
         zencode_assert(key_s, "Pointer is an array but key is not a position number: "..key_name)
     end
-    zencode_assert(p[key_s], "Cannot find "..key_s.." in pointer")
+    zencode_assert(p[key_s], "Cannot find key in pointer")
     ACK.pointer = p[key_s]
     local n_codec = {encoding = p_codec.encoding}
     if p_codec.schema then

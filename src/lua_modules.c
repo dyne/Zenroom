@@ -133,7 +133,6 @@ int zen_exec_extension(lua_State *L, zen_extension_t *p) {
 		return 1;
 	}
 #endif
-	zerror(L, "%s", lua_tostring(L, -1));
 	lerror(L, "%s %s", __func__, p->name); // quits with SIGABRT
 	fflush(stderr);
 	return 0;
@@ -218,7 +217,7 @@ int zen_require(lua_State *L) {
 #endif
 	else {
 		// shall we bail out and abort execution here?
-		warning(L, "required extension not found: %s", s);
+		warning(L, "Required extension not found");
 		return 0; }
 	func(L,"loaded %s",s);
 	return 1;

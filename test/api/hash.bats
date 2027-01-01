@@ -102,3 +102,24 @@ save() {
     save pbkdf2_sha256
     assert_output 'c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a'
 }
+
+@test "HASH API :: rejected algorithm text stays out of host output" {
+    local marker='CANARY_HASH_89!K'
+    local tool status expected
+    for tool in hash_init hash_hex pbkdf2_hex; do
+        local args=("$marker")
+        case $tool in
+            hash_init) expected='zenroom_hash_init :: invalid hash type' ;;
+            hash_hex) args+=(616263); expected='zenroom_hash_hex_tobuf :: invalid hash type' ;;
+            pbkdf2_hex) args+=(616263 73616c74 2 32); expected='zenroom_pbkdf2_hex_tobuf :: invalid hash type' ;;
+        esac
+        status=0
+        LD_LIBRARY_PATH=$R "./$tool" "${args[@]}" > "$TMP/stdout" 2> "$TMP/stderr" || status=$?
+        [[ $status != 0 && ! -s "$TMP/stdout" ]]
+        grep -Fq -- "$expected" "$TMP/stderr"
+        if grep -Fq -- "$marker" "$TMP/stderr"; then
+            echo 'Rejected algorithm text appeared in stderr'
+            return 1
+        fi
+    done
+}

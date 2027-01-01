@@ -3,6 +3,7 @@
  */
 #include <lauxlib.h>
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 #include <zen_error.h>
 #include <zen_keyring_guard.h>
@@ -33,6 +34,47 @@ static const char jwk_steps, jwk_records, active_jwk, literal_records, trusted_i
 static bool collect_members(lua_State *L, struct zen_keyring_output_member *members, size_t *count);
 static int execute_private_jwk(lua_State *L);
 static int record_literal_output(lua_State *L);
+
+static int keyring_diagnostic_reason(lua_State *L) {
+	size_t length;
+	const char *message = lua_tolstring(L, 1, &length);
+	if(!message || memchr(message, '\0', length)) return 0;
+	static const char *const named[] = {
+		"Key not found", "Cannot overwrite existing key"
+	};
+	/* Some sources use caller-supplied labels. Report a type only when it
+	 * matches a name from the guarded wire registry. */
+	for(size_t i = 0; i < sizeof named / sizeof *named; i++) {
+		size_t prefix = strlen(named[i]);
+		if(length < prefix + 2 || strncmp(message, named[i], prefix) ||
+		   message[prefix] != ':' || message[prefix + 1] != ' ') continue;
+		for(unsigned int type = 0; type < ZEN_KEYRING_TYPE_COUNT; type++) {
+			const char *name = zen_keyring_wire_name(type);
+			if(name && !strcmp(message + prefix + 2, name)) {
+				lua_pushfstring(L, "%s: %s", named[i], name);
+				return 1;
+			}
+		}
+		lua_pushstring(L, named[i]);
+		return 1;
+	}
+	static const char *const coded[] = {
+		"Guarded keyring operation failed", "Guarded keyring export failed",
+	};
+	for(size_t i = 0; i < sizeof coded / sizeof *coded; i++) {
+		size_t prefix = strlen(coded[i]);
+		if(length <= prefix || strncmp(message, coded[i], prefix)) continue;
+		char reason[64];
+		for(int result = ZEN_KEYRING_INVALID; result <= ZEN_KEYRING_DENIED; result++) {
+			snprintf(reason, sizeof reason, "%s (%d)", coded[i], result);
+			if(!strcmp(message, reason)) {
+				lua_pushstring(L, reason);
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
 
 static int zencode_step(lua_State *L, enum zen_keyring_boundary boundary) {
 	zenroom_t *Z = zen_get_context(L);
@@ -101,6 +143,7 @@ void zen_keyring_wrap_zencode(lua_State *L) {
 		{"keyring_source_ref", keyring_source_ref}, {"keyring_fsp_session", keyring_fsp_session},
 		{"keyring_retire", keyring_retire},
 		{"keyring_heap_check", keyring_heap_check},
+		{"keyring_diagnostic_reason", keyring_diagnostic_reason},
 		{"keyring_kem_ref", keyring_kem_ref}, {"keyring_kem_bind", keyring_kem_bind},
 		{"keyring_kem_equal", zen_keyring_kem_equal},
 		{"keyring_record_private_jwk", keyring_record_private_jwk},

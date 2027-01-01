@@ -505,7 +505,7 @@ Given I have a 'time dictionary' named 'num'
 then print the data
 EOF
     run $ZENROOM_EXECUTABLE -a fail_wrong_time.data -z fail_wrong_time.zen
-    assert_line --partial 'Could not read unix timestamp 1.2'
+    assert_line --partial 'Could not read unix timestamp'
 }
 
 @test "Load tables with wrong data type fails" {

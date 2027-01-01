@@ -37,7 +37,7 @@ local function _hash(s, n, d)
     d = d or 'hash'
     -- serialize tables using zenroom's algo
     if not valid_hashes[n] then
-        error("Hash algorithm not known: ".. n)
+        error("Hash algorithm not known")
     end
     src = zencode_serialize(src)
     -- from init: HASH = require('zenroom_hash')
