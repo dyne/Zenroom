@@ -4,7 +4,7 @@ Zenroom Binding for Go
 
 ## Introduction
 
-Zenroom is a secure virtual machine for fast cryptographic operations. The Zenroom VM has no external dependencies, includes a cutting edge selection of C99 libraries and builds a small executable ready to run on: desktop, embedded, mobile, cloud and browsers (webassembly). This library adds a CGO wrapper for Zenroom, which aims to make the Zenroom VM easy to use from Go.
+The Go binding starts the `zencode-exec` and `lua-exec` executors. Put the executors on `PATH` before using the binding.
 
 ## Installation
 
@@ -28,18 +28,25 @@ func main() {
   genKeysScript :=
 `Scenario ecdh
 Given nothing
-hen I create the ecdh key
+When I create the ecdh key
 Then print 'keyring'
 `
 
   result, success := zenroom.ZencodeExec(genKeysScript, "", "", "")
 
-  if ! success {
+  if !success {
     fmt.Println(result.Logs)
+    return
   }
   fmt.Println(result.Output)
 }
 ```
+
+Check the returned Boolean before using `ZenResult.Output`. On failure the
+binding discards buffered stdout and returns diagnostics in `Logs`.
+`ExitCode` carries the child exit code, or `-1` when no numeric code is
+available. A host I/O failure can return `false` even if the child exits
+with code zero. Code constructing `ZenResult` should use named fields.
 
 ## More Documentation
 

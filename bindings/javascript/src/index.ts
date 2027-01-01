@@ -13,27 +13,32 @@ type ZenroomResult = {
   logs: string;
 };
 
-const cache = {
-  module: null,
+const ignoreNotification = () => {};
+
+const loadModule = async () => {
+  // Emscripten keeps these callbacks after initialization. The active call
+  // supplies the destination, and stdout's line ending is added here.
+  let module;
+  const print = (text: string) => {
+    if (module?.print !== print) module?.print?.(text + "\n");
+  };
+  const printErr = (text: string) => {
+    if (module?.printErr !== printErr) module?.printErr?.(text);
+  };
+  module = await Zenroom({ print, printErr });
+  return module;
 };
 
-const getModule = async () => {
-  if (cache.module === null) {
-    // Emscripten keeps these stdout and stderr callbacks after initialization.
-    // Forward them to the active destination and restore stdout's line ending.
-    let module: typeof cache.module;
-    module = await Zenroom({
-      print: (text: string) => module?.print(text + "\n"),
-      printErr: (text: string) => module?.printErr(text),
+let modulePromise: ReturnType<typeof loadModule> | undefined;
+
+const getModule = () => {
+  if (!modulePromise) {
+    modulePromise = loadModule().catch((error) => {
+      modulePromise = undefined;
+      throw error;
     });
-    module.print = () => {};
-    module.printErr = () => {};
-    module.exec_ok = () => {};
-    module.exec_error = () => {};
-    module.onAbort = () => {};
-    cache.module = module;
   }
-  return cache.module;
+  return modulePromise;
 };
 
 const DEFAULT_STDOUT_BYTES = 64 * 1024;
@@ -49,9 +54,17 @@ const readCString = (heap: Uint8Array, ptr: number, maxBytes: number): string =>
 };
 
 const releaseBuffer = (module, pointer: number, size: number) => {
-  if (!pointer) return;
   module.HEAPU8.fill(0, pointer, pointer + size);
   module._free(pointer);
+};
+
+type OwnedBuffer = { pointer: number; size: number };
+
+const allocateBuffer = (module, owned: OwnedBuffer[], size: number, label: string): number => {
+  const pointer = module._malloc(size);
+  if (!pointer) throw new Error(`Cannot allocate Zenroom ${label} buffer`);
+  owned.push({ pointer, size });
+  return pointer;
 };
 
 // Include the C terminator. TextEncoder emits a replacement character for
@@ -82,106 +95,100 @@ const invoke = (
   module,
   name: string,
   argTypes: string[],
-  args: Array<string | number | null>
+  args: Array<string | number | null>,
+  owned: OwnedBuffer[]
 ): number => {
   const exec = module.cwrap(name, "number", argTypes.map(() => "number"));
-  const owned: Array<{ pointer: number; size: number }> = [];
   const encoder = new TextEncoder();
-  try {
-    const marshalled = args.map((value, index) => {
-      if (argTypes[index] !== "string") return value;
-      if (value == null) return 0;
-      const input = String(value);
-      const size = utf8BufferSize(input);
-      const pointer = module._malloc(size);
-      if (!pointer) throw new Error("Cannot allocate Zenroom input buffer");
-      owned.push({ pointer, size });
-      const heap = module.HEAPU8;
-      const end = pointer + size - 1;
-      const { read, written } = encoder.encodeInto(input, heap.subarray(pointer, end));
-      if (read !== input.length || written !== size - 1 || end >= heap.length)
-        throw new Error("Cannot encode complete Zenroom input");
-      heap[end] = 0;
-      return pointer;
-    });
-    return exec(...marshalled);
-  } finally {
-    for (const { pointer, size } of owned) releaseBuffer(module, pointer, size);
-  }
+  const marshalled = args.map((value, index) => {
+    if (argTypes[index] !== "string") return value;
+    if (value == null) return 0;
+    const input = String(value);
+    const size = utf8BufferSize(input);
+    const pointer = allocateBuffer(module, owned, size, "input");
+    const heap = module.HEAPU8;
+    const end = pointer + size - 1;
+    const { read, written } = encoder.encodeInto(input, heap.subarray(pointer, end));
+    if (read !== input.length || written !== size - 1 || end >= heap.length)
+      throw new Error("Cannot encode complete Zenroom input");
+    heap[end] = 0;
+    return pointer;
+  });
+  return exec(...marshalled);
 };
 
-const callBufferApi = async (
+const callApi = async (
+  name: string,
+  argTypes: string[],
+  args: Array<string | number | null>,
+  buffers?: { stdoutBytes: number; stderrBytes: number }
+): Promise<ZenroomResult> => {
+  let pending = getModule();
+  let Module = await pending;
+  while (pending !== modulePromise) {
+    pending = getModule();
+    Module = await pending;
+  }
+  const owned: OwnedBuffer[] = [];
+  const { print, printErr, exec_ok, exec_error, onAbort } = Module;
+  let result = "";
+  let logs = "";
+  let aborted = false;
+  let status: number;
+  try {
+    Module.print = (text: string) => { result += text; };
+    Module.printErr = (text: string) => { logs += text; };
+    // Native notifications can precede further output or disagree with
+    // each other. The synchronous return value decides the outcome.
+    Module.exec_ok = ignoreNotification;
+    Module.exec_error = ignoreNotification;
+    Module.onAbort = () => { aborted = true; };
+
+    if (buffers) {
+      const { stdoutBytes, stderrBytes } = buffers;
+      const stdoutPtr = allocateBuffer(Module, owned, stdoutBytes, "output");
+      const stderrPtr = allocateBuffer(Module, owned, stderrBytes, "error");
+      Module.HEAPU8.fill(0, stdoutPtr, stdoutPtr + stdoutBytes);
+      Module.HEAPU8.fill(0, stderrPtr, stderrPtr + stderrBytes);
+      status = invoke(Module, name, [...argTypes, "number", "number", "number", "number"],
+        [...args, stdoutPtr, stdoutBytes, stderrPtr, stderrBytes], owned);
+      if (status === 0) result = readCString(Module.HEAPU8, stdoutPtr, stdoutBytes);
+      logs += readCString(Module.HEAPU8, stderrPtr, stderrBytes);
+    } else {
+      status = invoke(Module, name, argTypes, args, owned);
+    }
+
+  } catch (error) {
+    // A real Emscripten abort throws. A nonzero native return can also
+    // notify onAbort, but leaves the module available for the next call.
+    if (aborted) modulePromise = undefined;
+    throw error;
+  } finally {
+    Module.print = print;
+    Module.printErr = printErr;
+    Module.exec_ok = exec_ok;
+    Module.exec_error = exec_error;
+    Module.onAbort = onAbort;
+    for (const { pointer, size } of owned) releaseBuffer(Module, pointer, size);
+  }
+
+  if (status !== 0) throw { status, result: "", logs };
+  return { result, logs };
+};
+
+const callBufferApi = (
   name: string,
   argTypes: string[],
   args: Array<string | number | null>,
   stdoutBytes: number = DEFAULT_STDOUT_BYTES,
   stderrBytes: number = DEFAULT_STDERR_BYTES
-): Promise<ZenroomResult> => {
-  const Module = await getModule();
-  let stdoutPtr = 0;
-  let stderrPtr = 0;
-  try {
-    stdoutPtr = Module._malloc(stdoutBytes);
-    if (!stdoutPtr) throw new Error("Cannot allocate Zenroom output buffer");
-    stderrPtr = Module._malloc(stderrBytes);
-    if (!stderrPtr) throw new Error("Cannot allocate Zenroom error buffer");
-    Module.HEAPU8.fill(0, stdoutPtr, stdoutPtr + stdoutBytes);
-    Module.HEAPU8.fill(0, stderrPtr, stderrPtr + stderrBytes);
-    const status = invoke(
-      Module, name, [...argTypes, "number", "number", "number", "number"],
-      [...args, stdoutPtr, stdoutBytes, stderrPtr, stderrBytes]
-    );
-    const result = readCString(Module.HEAPU8, stdoutPtr, stdoutBytes);
-    const logs = readCString(Module.HEAPU8, stderrPtr, stderrBytes);
-    if (status === 0) {
-      return { result, logs };
-    }
-    throw { result, logs };
-  } finally {
-    releaseBuffer(Module, stdoutPtr, stdoutBytes);
-    releaseBuffer(Module, stderrPtr, stderrBytes);
-  }
-};
+): Promise<ZenroomResult> => callApi(name, argTypes, args, { stdoutBytes, stderrBytes });
 
-const callPrintApi = async (
+const callPrintApi = (
   name: string,
   argTypes: string[],
   args: Array<string | number | null>
-): Promise<ZenroomResult> => {
-  const Module = await getModule();
-  return new Promise((resolve, reject) => {
-    let result = "";
-    let logs = "";
-    const prevPrint = Module.print;
-    const prevPrintErr = Module.printErr;
-    const prevExecOk = Module.exec_ok;
-    const prevExecError = Module.exec_error;
-    const prevOnAbort = Module.onAbort;
-    const restore = () => {
-      Module.print = prevPrint;
-      Module.printErr = prevPrintErr;
-      Module.exec_ok = prevExecOk;
-      Module.exec_error = prevExecError;
-      Module.onAbort = prevOnAbort;
-    };
-    Module.print = (t: string) => (result += t);
-    Module.printErr = (t: string) => (logs += t);
-    Module.exec_ok = () => {
-      resolve({ result, logs });
-    };
-    Module.exec_error = () => {
-      reject({ result, logs });
-    };
-    Module.onAbort = () => {
-      reject({ result, logs });
-    };
-    try {
-      invoke(Module, name, argTypes, args);
-    } finally {
-      restore();
-    }
-  });
-};
+): Promise<ZenroomResult> => callApi(name, argTypes, args);
 
 const trimTrailingNewline = ({ result, logs }: ZenroomResult): ZenroomResult => ({
   result: result.replace(/\n$/, ""),

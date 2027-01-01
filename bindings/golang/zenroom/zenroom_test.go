@@ -3,24 +3,28 @@ package zenroom
 import (
 	"bytes"
 	b64 "encoding/base64"
+	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
-// ZENROOM is not available in new bindings
 func TestBasicCall(t *testing.T) {
 	script := "print (1)"
-	res, _ := LuaExec(script, "", "", "", "", "")
-	if res.Output == "1" {
+	res, success := LuaExec(script, "", "", "", "", "")
+	if !success || res.Output != "1\n" {
 		t.Errorf("calling print (1), got:%s", res.Output)
 	}
 }
 
 func TestVersion(t *testing.T) {
 	script := "print(VERSION)"
-	res, _ := LuaExec(script, "", "", "", "", "")
-
+	res, success := LuaExec(script, "", "", "", "", "")
+	if !success || res.Output == "" {
+		t.Fatal("expected Zenroom version output")
+	}
 	fmt.Printf("Zenroom version: %s\n", res.Output)
 }
 
@@ -43,9 +47,31 @@ func TestCallStrings(t *testing.T) {
 	}
 	for _, testcase := range testcases {
 		t.Run(testcase.label, func(t *testing.T) {
-			res, _ := LuaExec(testcase.script, "", "", "", "", "")
-			if res.Output != testcase.resp {
+			res, success := LuaExec(testcase.script, "", "", "", "", "")
+			if !success || res.Output != testcase.resp {
 				t.Errorf("calling [%s] got %s", testcase.script, res.Output)
+			}
+		})
+	}
+}
+
+func TestMissingExecutor(t *testing.T) {
+	dir := t.TempDir()
+	path := os.Getenv("PATH")
+	if err := os.Setenv("PATH", dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Setenv("PATH", path); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, name := range []string{"lua-exec", "zencode-exec"} {
+		t.Run(name, func(t *testing.T) {
+			result, ok := ZenExecExtra(name, "unused", "", "", "", "", "")
+			if ok || result.ExitCode != -1 || result.Output != "" ||
+				result.Logs != "could not start Zenroom runtime" {
+				t.Fatal("expected an executor launch failure")
 			}
 		})
 	}
@@ -114,6 +140,84 @@ Then print data
 	res, success := ZencodeExecExtra(script, "", `{"keys": "keys"}`, `{"data": "data"}`, `{"extra": "extra"}`, "")
 	if !success {
 		t.Error(res.Logs)
+	}
+}
+
+func TestSharedExecutionOutcomes(t *testing.T) {
+	fixture, err := os.ReadFile("../../../test/fixtures/execution-status.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Language, Script, Conf, Stdout, Diagnostic string
+		Data                                             json.RawMessage
+		Status                                           int
+		Forbidden                                        []string
+	}
+	if err := json.Unmarshal(fixture, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) != 10 {
+		t.Fatalf("expected 10 shared fixtures, got %d", len(cases))
+	}
+	for _, test := range cases {
+		t.Run(test.Name, func(t *testing.T) {
+			check := func(result ZenResult, ok bool) {
+				t.Helper()
+				if ok != (test.Status == 0) || result.ExitCode != test.Status {
+					t.Fatalf("got status %d, success=%t; want status %d", result.ExitCode, ok, test.Status)
+				}
+				stdout := test.Stdout
+				if test.Status != 0 {
+					stdout = ""
+				}
+				if result.Output != stdout {
+					t.Error("unexpected output")
+				}
+				if test.Diagnostic != "" && !strings.Contains(result.Logs, test.Diagnostic) {
+					t.Error("expected diagnostic is missing")
+				}
+				if test.Status == 0 && strings.Contains(result.Logs, "[!]") {
+					t.Error("unexpected error diagnostic")
+				}
+				for _, marker := range test.Forbidden {
+					if strings.Contains(result.Logs, marker) || strings.Contains(result.Output, marker) {
+						t.Error("diagnostic or output contains a forbidden marker")
+					}
+				}
+			}
+			switch test.Language {
+			case "lua":
+				check(LuaExec(test.Script, test.Conf, "", string(test.Data), "", ""))
+			case "zencode":
+				check(ZencodeExec(test.Script, test.Conf, "", string(test.Data)))
+				check(ZencodeExecExtra(test.Script, test.Conf, "", string(test.Data), "", ""))
+			default:
+				t.Fatalf("unknown fixture language %q", test.Language)
+			}
+		})
+	}
+
+	lua, ok := LuaExec("print('recovered')", "", "", "", "", "")
+	if !ok || lua.Output != "recovered\n" || lua.ExitCode != 0 {
+		t.Error("failed to obtain a fresh Lua result after failure")
+	}
+	zencode, ok := ZencodeExec("Given nothing\nThen print the string 'recovered'", "", "", "")
+	if !ok || zencode.Output != "{\"output\":[\"recovered\"]}\n" || zencode.ExitCode != 0 {
+		t.Error("failed to obtain a fresh Zencode result after failure")
+	}
+}
+
+func TestInputWriteFailureDiscardsOutput(t *testing.T) {
+	original := execCommand
+	execCommand = func(name string, arg ...string) *exec.Cmd {
+		return exec.Command("sh", "-c", "exec 0<&-; printf 'incomplete request\\n'")
+	}
+	t.Cleanup(func() { execCommand = original })
+
+	result, ok := ZenExecExtra("ignored", strings.Repeat("x", 1<<20), "", "", "", "", "")
+	if ok || result.Output != "" || result.ExitCode != 0 || result.Logs == "" {
+		t.Fatal("expected a host input failure and discarded output after the child exited zero")
 	}
 }
 

@@ -104,3 +104,41 @@ The `Execution` variant now has named fields. Update existing matches on
 `ZenError::Launch` reports a startup error. `ZenError::Transport` identifies
 the failed pipe operation or wait, and both variants expose the underlying
 I/O error as their source.
+
+### Go, Python and JavaScript results
+
+| Binding | Success | Execution failure | Startup or host failure |
+|---|---|---|---|
+| Go | `(ZenResult, true)` | `false`, empty `Output`, child `ExitCode`, and `Logs` | `false` and empty `Output`. `ExitCode` is `-1` when no numeric status is available. |
+| Python | `ZenResult.returncode == 0` | The native `returncode`, empty `output`, and `logs` | `OSError`, including an incomplete request when the child exits zero. |
+| JavaScript | A resolved promise with `{ result, logs }` | Rejection with `{ status, result: "", logs }`. `status` is the WASM return code. | A rejected promise with the initialization or host error. A subsequent call can retry initialization. |
+
+Go callers must check the Boolean because an I/O failure can occur even when the
+child exits zero. Code constructing a Go `ZenResult` should use named fields.
+Python and Go retain the native nonzero status if the child rejects the request
+before consuming all its input. Python exposes `zenroom_exec` for Lua and
+`zencode_exec` for Zencode.
+
+JavaScript reads the native return code after the call completes and discards
+failed output. WASM callbacks may report more than one notification during a
+call. The adapter captures diagnostics until the native call returns and
+settles the promise from its status. Numeric codes can differ between a subprocess and a direct C or
+WASM call. For instance, invalid VM configuration is status 4 from a direct
+WASM execution and status 1 from an executor.
+
+### Shared conformance gate
+
+On Linux, build the executable and library with `make linux-lib linux-exe`.
+Build the JavaScript binding in a separate checkout with `make node-wasm`.
+Prepare the Python test dependencies with `./prepare.sh` and
+`pip install '.[test]'` in `bindings/python3`. With Cargo, Go, Python and Yarn
+available, run from the native checkout:
+
+```sh
+make check-host-conformance HOST_WASM_ROOT=/path/to/wasm-checkout
+```
+
+`HOST_NATIVE_ROOT` can point to an existing native build directory containing
+`zenroom`, `lua-exec`, `zencode-exec` and `libzenroom.so`. Use both builds from
+the same source revision. The gate runs the shared fixtures against the C
+interfaces and all four language bindings.

@@ -73,7 +73,8 @@ Move-Item -Path "zencode-exec.exe" -Destination "C:\Windows\" -Force
 
 If you don't know what `zencode` is, you can start with the [official documentation](https://dev.zenroom.org).
 
-The wrapper exposes one simple calls: `zencode_exec`
+Use `zencode_exec` for Zencode or `zenroom_exec` for Lua. Put the corresponding
+`zencode-exec` or `lua-exec` executable on `PATH`.
 
 #### args
 - `script` **[string](https://docs.python.org/3/library/stdtypes.html#text-sequence-type-str)**
@@ -86,13 +87,20 @@ The wrapper exposes one simple calls: `zencode_exec`
  string to pass in execution as documented in zenroom docs
 
 #### return
-- `output` **[string](https://docs.python.org/3/library/stdtypes.html#text-sequence-type-str)** holds the stdout of the script execution
+- `returncode` holds the child exit status. Check it before using the result. Zero indicates success.
+- `output` **[string](https://docs.python.org/3/library/stdtypes.html#text-sequence-type-str)** holds the stdout of successful execution. It is empty on failure.
 - `logs` **[string](https://docs.python.org/3/library/stdtypes.html#text-sequence-type-str)** holds the stderr of the script execution
 - `result` (dictionary or None) holds the JSON parsed output if output contains valid JSON, otherwise it is None.
 
+An unavailable executable or a subprocess I/O error raises `OSError` or a
+subclass such as `FileNotFoundError`. A child that exits with an error returns a
+`ZenResult` with its nonzero status and diagnostics, including when it stops
+reading input early. If the child exits zero before the input is written, the
+binding raises the input I/O error and discards any output.
+
 ##### Examples
 
-Example usage of `zencode_exec(script, keys=None, data=None, conf=None)`
+Example usage of `zencode_exec(script, conf=None, keys=None, data=None, extra=None, context=None)`
 
 
 ```python
@@ -105,6 +113,8 @@ Then print the 'keyring'
 """
 
 result = zenroom.zencode_exec(contract)
+if result.returncode:
+    raise SystemExit(result.logs)
 print(result.output)
 ```
 
@@ -162,6 +172,8 @@ Then print the 'myString.ethereum-signature.rsv' as 'hex'
 """
 
 result = zenroom.zencode_exec(contract, conf, json.dumps(keys), json.dumps(data))
+if result.returncode:
+    raise SystemExit(result.logs)
 print(result.output)
 ```
 
