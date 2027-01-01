@@ -156,8 +156,9 @@ jobs:
           fetch-depth: 0
       - name: Setup musl toolchain
         id: musl
-        uses: dyne/musl-action@main
+        uses: dyne/musl-action@abc4ba007dfe8305b78ca772445db4418090e64f
         with:
+          version: v4.1.0
           target_arch: ${{ matrix.arch }}
       - uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
       - name: install dependencies
@@ -538,8 +539,9 @@ jobs:
           fetch-depth: 0
       - name: Setup musl toolchain
         id: musl
-        uses: dyne/musl-action@main
+        uses: dyne/musl-action@abc4ba007dfe8305b78ca772445db4418090e64f
         with:
+          version: v4.1.0
           target_arch: ${{ matrix.arch }}
       - uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
       - name: Install build deps

@@ -4,7 +4,7 @@ include build/init.mk
 COMPILER ?= /opt/musl-dyne/gcc-musl/bin/x86_64-linux-musl-gcc
 COMPILER_CXX ?= /opt/musl-dyne/gcc-musl/bin/x86_64-linux-musl-g++
 
-cflags += -Os -g0 -static -std=gnu99 -fPIC -D'ARCH="MUSL"' -D__MUSL__ -DARCH_MUSL
+cflags += -Os -g0 -static -std=gnu11 -fPIC -D'ARCH="MUSL"' -D__MUSL__ -DARCH_MUSL
 ldflags += -static -s
 system := Linux
 
