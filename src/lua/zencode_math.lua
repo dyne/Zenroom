@@ -196,7 +196,7 @@ local function _check_not_table(name, inside)
     local s, c = have(fif(inside, {inside, name}, name))
     if type(s) ~= 'table' then return s end
     if c and c.encoding == 'complex' and c.schema == 'date_table' then return s end
-    warn("Table needs to be aggregated before doing math operation with it: " .. name)
+    warn("Table needs to be aggregated before doing math operation with it")
     error("Found table as input to math operation: " .. name, 2)
 end
 

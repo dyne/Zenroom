@@ -557,7 +557,7 @@ Then print the 'document'
 EOF
     run $ZENROOM_EXECUTABLE -z -a open_schema_overwrite.data.json open_schema_overwrite.zen
     assert_failure
-    assert_line --partial 'Cannot overwrite: id in document'
+    assert_line --partial 'Cannot overwrite existing field'
 }
 
 @test "move or copy from a dictiopnary and array" {

@@ -22,7 +22,7 @@ When I create the random 'random'
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z check_version_fail.zen
-    assert_line --partial 'Could not extract version number(s) from "abc"'
+    assert_line --partial 'Could not extract version number(s)'
 }
 
 # --- output --- #
@@ -79,7 +79,7 @@ and I create the ecdh public key
 Then print the 'ecdh public key'
 EOF
     run $ZENROOM_EXECUTABLE -z output_format_fail.zen
-    assert_line --partial 'Conversion format not supported: not_a_format'
+    assert_line --partial 'Conversion format not supported'
 }
 
 @test "Rule output versioning" {
@@ -116,7 +116,7 @@ Given I have a 'ecdh public key'
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z -a base58_output.json input_encoding_fail.zen
-    assert_line --partial "Unknown input encoding 'base123': using default"
+    assert_line --partial "Unknown input encoding: using default"
 }
 
 @test "Rule input format" {
@@ -142,7 +142,7 @@ Given I have a 'ecdh public key'
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z -a base58_output.json input_format_fail.zen
-    assert_line --partial 'Conversion format not supported: not_a_format'
+    assert_line --partial 'Conversion format not supported'
 }
 
 @test "Rule input untagged" {
@@ -172,10 +172,10 @@ EOF
     save_output unknown_ignore_output.json
     assert_output '{"result":"test_passed"}'
     run $ZENROOM_EXECUTABLE -z $TMP/unknown_ignore.zen
-    assert_line --partial 'Zencode line 3 pattern ignored: Given a statement that does not exist'
-    assert_line --partial 'Zencode line 4 pattern ignored: and what about this one?'
-    assert_line --partial 'Zencode line 8 pattern ignored: Then another statement that does not exist'
-    assert_line --partial 'Zencode line 9 pattern ignored: and maybe another one'
+    assert_line --partial 'Zencode line 3 pattern ignored'
+    assert_line --partial 'Zencode line 4 pattern ignored'
+    assert_line --partial 'Zencode line 8 pattern ignored'
+    assert_line --partial 'Zencode line 9 pattern ignored'
 }
 
 @test "Rule unknown ignore fails" {
@@ -188,7 +188,7 @@ When I write string 'test passed' in 'result'
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z unknown_ignore_fails.zen
-    assert_line --partial 'Zencode line 4 found invalid statement out of given or then phase: When I test the rule with a statement that does not exist'
+    assert_line --partial 'Zencode line 4 found invalid statement out of given or then phase'
 }
 
 @test "Rule unknown ignore fails in given" {
@@ -201,7 +201,7 @@ When I write string 'test passed' in 'result'
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z unknown_ignore_fails_given.zen
-    assert_line --partial 'Zencode line 4 found invalid statement after a valid one in the given phase: Given I test the rule with a statement that does not exist'
+    assert_line --partial 'Zencode line 4 found invalid statement after a valid one in the given phase'
 }
 
 @test "Rule unknown ignore fails in then" {
@@ -214,7 +214,7 @@ Then I use a statement that does not exists
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z unknown_ignore_fails_then.zen
-    assert_line --partial 'Zencode line 6 found valid statement after an invalid one in the then phase: Then print the data'
+    assert_line --partial 'Zencode line 6 found valid statement after an invalid one in the then phase'
 }
 
 # --- set --- #
@@ -243,7 +243,7 @@ and I create the hash of 'source'
 Then print 'hash'
 EOF
     run $ZENROOM_EXECUTABLE -z set_fail.zen
-    assert_line --partial 'Hash algorithm not known: sha123'
+    assert_line --partial 'Hash algorithm not known'
 }
 
 # --- Rule invalid --- #
@@ -257,7 +257,7 @@ and I create the hash of 'source'
 Then print 'hash'
 EOF
     run $ZENROOM_EXECUTABLE -z rule_invalid.zen
-    assert_line --partial 'Rule invalid: Rule that does not exists'
+    assert_line --partial 'Rule invalid at line 1'
 }
 
 # --- Rule number strict --- #
@@ -350,7 +350,7 @@ Given I have a 'string' in path 'my_dict--my_array--1--2--world'
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z -a rule_path_separator.data rule_path_separator_fail.zen
-    assert_line --partial 'Rule invalid: Rule path separator --'
+    assert_line --partial 'Rule invalid at line 1'
 }
 
 @test "Rule output unsorted" {

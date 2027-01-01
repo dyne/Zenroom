@@ -456,7 +456,7 @@ int main(int argc, char **argv) {
 	// configuration from -c or default
 	if(conffile[0]!='\0') {
 		if(verbosity && strnlen(conffile, (size_t)MAX_CONFIG + 1) <= MAX_CONFIG)
-			fprintf(stderr, "configuration: %s\n",conffile);
+			fprintf(stderr, "using supplied configuration\n");
 	// load_file(conf, fopen(conffile, "r"));
 	} else
 		if(verbosity) fprintf(stderr, "using default configuration\n");
@@ -505,8 +505,6 @@ int main(int argc, char **argv) {
 		int ret = luaL_dostring(Z->lua, zscript);
 		if(ret) {
 			fprintf(stderr, "Zencode execution error\n");
-			fprintf(stderr, "Script:\n%s\n", zscript);
-			fprintf(stderr, "%s\n", lua_tostring(Z->lua, -1));
 			fflush(stderr);
 		}
 		zen_teardown(Z);
@@ -527,7 +525,7 @@ int main(int argc, char **argv) {
 		if(verbosity) fprintf(stderr, "reading code from file: %s\n", scriptfile);
 		load_file(script, fopen(scriptfile, "rb"));
 	} else if(scriptarg[0]!='\0') {
-		if(verbosity) fprintf(stderr, "executing argument: %s\n",scriptarg);
+		if(verbosity) fprintf(stderr, "executing script argument\n");
 		snprintf(script,MAX_STRING-1,"%s",scriptarg);
 	} else {
 		////////////////////////

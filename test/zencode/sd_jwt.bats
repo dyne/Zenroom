@@ -386,7 +386,7 @@ When I verify disclosures 'missing_disclosure' are found in signed selective dis
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z -a verify_disclosure.json -k sd_payload2.out.json verify_disclosure_fail.zen
-    assert_line --partial 'Disclosure key not found: age'
+    assert_line --partial 'Disclosure key not found'
 }
 
 @test "Verify the validity of signed sd-jwt" {

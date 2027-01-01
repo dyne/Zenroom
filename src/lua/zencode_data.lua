@@ -324,7 +324,7 @@ end
 	  if dt == 'number' and encoder_n ~= 'float' and encoder_n ~= 'time' then
        local exact = representable_integer_string(data)
        if exact and is_autodetected_time_string(exact) and not CONF.input.number_strict then
-          warn("Number value imported as timestamp: "..exact)
+          warn("Number value imported as timestamp")
           return TIME.new(exact)
        else
           return FLOAT.new(data)
@@ -380,8 +380,7 @@ end
     elseif what == 'boolean' then
        return f_factory_encoder('boolean', function(b) return b end, nil)
     end
-    warn("Unknown input encoding '"..what.."': using default '"..
-         CONF.input.encoding.encoding.."'")
+    warn("Unknown input encoding: using default")
     return input_encoding(CONF.input.encoding.encoding)
  end
 
@@ -513,7 +512,6 @@ end
 function new_cache(key, val)
    if not key then error("new_cache called with empty key", 2) end
    if not val then error("new_cache called with empty value", 2) end
-   xxx("zencode_cache set value: "..key)
    CACHE[uscore(key)] = val
 end
 

@@ -68,23 +68,12 @@ ZEN = {
 	ITER = {}, -- foreach infos,
 	ITER_parse = {},
 	ITER_head = nil,
-	traceback = {}, -- transferred into HEAP by zencode_begin
 	linenum = 0,
 	last_valid_statement = false,
 	phase = "g"
 }
 
 local __maxmem <const> = _G['MAXMEM']
-local function protected_error(err, fallback)
-	if type(err) == 'string' and #err > 0 then
-		return err
-	end
-	if err ~= nil and err ~= false then
-		return tostring(err)
-	end
-	return fallback
-end
-
 local function gc()
 	if collectgarbage'count' > __maxmem then
 		collectgarbage'collect'
@@ -131,7 +120,8 @@ function ZEN:add_schema(arr)
 end
 
 function ZEN:begin(new_heap)
-   self:crumb()
+   self:reset_diagnostics()
+   self:ftrace('begin')
    -- Reset parser/runtime state to avoid cross-run contamination on VM reuse.
    AST = {}
    self.branch = 0
@@ -145,7 +135,6 @@ function ZEN:begin(new_heap)
    self.ITER = {}
    self.ITER_parse = {}
    self.ITER_head = nil
-   self.traceback = {}
    self.linenum = 0
    self.last_valid_statement = false
    self.phase = "g"
@@ -160,7 +149,6 @@ function ZEN:begin(new_heap)
 	  CODEC = {} -- metadata
 	  CACHE = {} -- contract-wide computation cache
 	  WHO = nil
-	  traceback = {}
    end
 
 	-- stateDiagram
@@ -191,7 +179,7 @@ function ZEN:begin(new_heap)
 	   local index <const> = translate[current] or current
 	   -- save in reg a pointer to array of statements
 	   local reg <const> = ctx.Z[index .. '_steps']
-	   -- Keep statement source trimmed for stable errors/traceback semantics.
+	   -- Guarded output authorization uses the original source.
 	   local sentence <const> = trim(ctx.msg)
 	   local linenum <const> = ctx.Z.linenum
 	   ctx.Z.OK = false
@@ -243,24 +231,29 @@ function ZEN:begin(new_heap)
 		  ctx.Z.OK = true
 	   end
 	   if not ctx.Z.OK and CONF.parser.strict_match then
-		  ctx.Z.debug()
 		  exitcode(1)
-		  error('Zencode line '..linenum..' pattern not found ('..index..'): ' .. trim(sentence), 1)
-		  return false
+		  ctx.Z:diagnostic_failure('Zencode line '..linenum..' pattern not found ('..index..')')
 	   end
 	   if not CONF.parser.strict_match then
+		   local violation
 		   if index == 'given' then
-			   assert(not ctx.Z.last_valid_statement or ctx.Z.OK,
-					  'Zencode line '..linenum..' found invalid statement after a valid one in the given phase: '..trim(sentence))
+			   if ctx.Z.last_valid_statement and not ctx.Z.OK then
+				   violation = 'found invalid statement after a valid one in the given phase'
+			   end
 		   elseif index == 'then' then
-			   assert(ctx.Z.last_valid_statement or not ctx.Z.OK,
-					  'Zencode line '..linenum..' found valid statement after an invalid one in the then phase: '..trim(sentence))
-		   else
-			   assert(ctx.Z.OK, 'Zencode line '..linenum..' found invalid statement out of given or then phase: '..trim(sentence))
+			   if not ctx.Z.last_valid_statement and ctx.Z.OK then
+				   violation = 'found valid statement after an invalid one in the then phase'
+			   end
+		   elseif not ctx.Z.OK then
+			   violation = 'found invalid statement out of given or then phase'
+		   end
+		   if violation then
+			   ctx.Z:diagnostic_failure('Zencode line '..linenum..' '..violation)
 		   end
 		   if not ctx.Z.OK then
-			   table.insert(traceback, '-'..linenum..'	'..sentence)
-			   fif(CONF.parser.strict_parse, warn, error)('Zencode line '..linenum..' pattern ignored: ' .. sentence, 1)
+			   ctx.Z:trace_ignored(linenum)
+			   local message = 'Zencode line '..linenum..' pattern ignored'
+			   if CONF.parser.strict_parse then warn(message) else ctx.Z:diagnostic_failure(message) end
 		   end
 	   end
 	   ctx.Z.last_valid_statement = ctx.Z.OK
@@ -286,11 +279,11 @@ function ZEN:begin(new_heap)
 			 if ver == ZENROOM_VERSION then
 				act('Zencode version match: ' .. ZENROOM_VERSION.original)
 			 elseif ver < ZENROOM_VERSION then
-				warn('Zencode written for an older version: ' .. ver.original)
+				warn('Zencode written for an older version')
 			 elseif ver > ZENROOM_VERSION then
-				warn('Zencode written for a newer version: ' .. ver.original)
+				warn('Zencode written for a newer version')
 			 else
-				error('Version check error: ' .. version)
+				text.Z:diagnostic_failure('Version check error')
 			 end
 			 text.Z.checks.version = true
 			 return true
@@ -361,7 +354,11 @@ function ZEN:begin(new_heap)
 	   else
 		  res = rules[rule[2]..' '..rule[3]] and rules[rule[2]..' '..rule[3]](rule[4])
 	   end
-	   if res then act(text.msg) else error('Rule invalid: ' .. text.msg, 3) end
+   if res then
+	   act('Zencode rule applied at line '..text.Z.linenum)
+   else
+	   text.Z:diagnostic_failure('Rule invalid at line '..text.Z.linenum)
+   end
 	   return res
 	end
 	-- END local function set_rule
@@ -481,9 +478,9 @@ end
 local function end_branching_and_looping(type, info, prefixes, ln)
 	local n = fif(type == 'if', 'branching', 'loop')
 	if #info == 0 then
-		error('Ivalid '..n..' closing at line '..ln..': nothing to be closed', 2)
+		ZEN:diagnostic_failure('Invalid '..n..' closing at line '..ln..': nothing to be closed')
 	elseif prefixes[1] ~= type then
-		error('Invalid '..n..' closing at line '..ln..': need to close first the '..prefixes[1], 2)
+		ZEN:diagnostic_failure('Invalid '..n..' closing at line '..ln..': need to close first the '..prefixes[1])
 	end
 	local rm = table.remove(info)
 	if not rm[2] then
@@ -496,11 +493,11 @@ local function check_open_branching_or_looping(type, info)
 	for _, v in pairs(info) do
 		table.insert(err_lines, v[1])
 	end
-	error('Invalid '..type..' opened at line '..table.concat(err_lines, ', ')..' and never closed', 2)
+	ZEN:diagnostic_failure('Invalid '..type..' opened at line '..table.concat(err_lines, ', ')..' and never closed')
 end
 
 function ZEN:parse(text)
-   self:crumb()
+   self:ftrace('parse')
    if #text < 9 then -- strlen("and debug") == 9
 	  error("Zencode text too short to parse")
 	  return false
@@ -521,7 +518,7 @@ function ZEN:parse(text)
 		  -- hard-coded inside zenroom.h
 		  if not prefix then
 			 if CONF.parser.strict_parse then
-				error("Invalid Zencode line "..self.linenum..": "..line)
+				self:diagnostic_failure("Invalid Zencode line "..self.linenum)
 			 end
 			 table.insert(res.invalid, {line, self.linenum, 'Invalid Zencode line'})
 			 goto continue_line
@@ -565,28 +562,28 @@ function ZEN:parse(text)
 		 local fm <const> = self.machine["enter_"..prefix]
 		 if CONF.parser.strict_match == true and not fm then
 			if CONF.parser.strict_parse then
-			   error("Invalid Zencode prefix "..self.linenum..": '"..line.."'")
+			   self:diagnostic_failure("Invalid Zencode prefix "..self.linenum)
 			end
 			table.insert(res.invalid, {line, self.linenum, 'Invalid Zencode prefix'})
 		 elseif not fm then
 			if ZEN.phase == 'g' and not ZEN.last_valid_statement then
 				if CONF.parser.strict_parse then
-					table.insert(traceback, '-'..self.linenum..'  '..line)
-					warn('Zencode line '..self.linenum..' pattern ignored: ' .. line, 1)
+					self:trace_ignored(self.linenum)
+					warn('Zencode line '..self.linenum..' pattern ignored')
 				else
 					table.insert(res.ignored, {line, self.linenum})
 				 end
 			elseif ZEN.phase == 't' then
 				ZEN.last_valid_statement = false
 				if CONF.parser.strict_parse then
-					table.insert(traceback, '-'..self.linenum..'  '..line)
-					warn('Zencode line '..self.linenum..' pattern ignored: ' .. line, 1)
+					self:trace_ignored(self.linenum)
+					warn('Zencode line '..self.linenum..' pattern ignored')
 				 else
 					table.insert(res.ignored, {line, self.linenum})
 				 end
 			else
 				if CONF.parser.strict_parse then
-					error("Invalid Zencode line "..self.linenum..": '"..line.."'")
+					self:diagnostic_failure("Invalid Zencode line "..self.linenum)
 				 else
 					table.insert(res.invalid, {line, self.linenum, 'Invalid Zencode line'})
 				 end
@@ -594,12 +591,12 @@ function ZEN:parse(text)
 		 else
 				local ok, err <const> = pcall(fm, self.machine, { msg = line, Z = self })
 				if not ok or (ok and not err) then
-			   local errmsg <const> = protected_error(
-				  err,
-				  "Invalid transition from: "..self.machine.current.." to: "..line
-			   )
+			   local errmsg = self:diagnostic_reason(err)
+			   if errmsg == 'Operation failed' then
+				  errmsg = 'Invalid transition from: '..self.machine.current..' at line '..self.linenum
+			   end
 			   if CONF.parser.strict_parse then
-				  error(errmsg, 2)
+				  self:diagnostic_failure(errmsg)
 			   end
 			   if type(errmsg) == 'string' and errmsg.find(errmsg, 'pattern ignored') then
 				  table.insert(res.ignored, {line, self.linenum})
@@ -916,7 +913,7 @@ end
 
 
 function ZEN:run(filtered_input)
-   self:crumb()
+   self:ftrace('run')
    self.input_has_keyring = filtered_input and filtered_input.redacted or nil
    local guarded_steps = filtered_input and filtered_input.steps
    local guarded_present = filtered_input and filtered_input.present
@@ -929,14 +926,6 @@ function ZEN:run(filtered_input)
    local selected_exports = 0
    local max_statements = tonumber(CONF.parser.max_statements) or 1000000
    local executed_statements = 0
-   local runtime_trace = function(x)
-	  table.insert(traceback, '+'..x.linenum..'  '..x.source)
-   end
-   local runtime_error = function(x, err)
-	  table.insert(traceback, '[!] Error at Zencode line '..x.linenum)
-	  local msg <const> = protected_error(err)
-	  if msg then table.insert(traceback, '[!] '..msg) end
-   end
    -- runtime checks
    if not self.checks.version then
 	  warn(
@@ -949,7 +938,7 @@ function ZEN:run(filtered_input)
    local function merge(raw, check_collision)
 	  for k, v in pairs(CONF.input.format.fun(raw) or {}) do
 		 if check_collision and IN[k] then
-			error("Object name collision in input: "..k)
+			self:diagnostic_failure("Object name collision in input")
 		 end
 		 IN[k] = v
 	  end
@@ -972,6 +961,7 @@ function ZEN:run(filtered_input)
 
 	-- EXEC zencode
 	for x in AST_iterator() do
+		self:trace_step(x)
 		-- trigger upon switch to when or then section
 		if x.from == 'given' and x.to ~= 'given' then
 			-- delete IN memory
@@ -988,11 +978,10 @@ function ZEN:run(filtered_input)
 
 			executed_statements = executed_statements + 1
 			if executed_statements > max_statements then
-				error("Zencode execution limit exceeded: "..max_statements.." statements")
+				self:diagnostic_failure("Zencode execution limit exceeded")
 			end
 			self.OK = true
 		exitcode(0)
-		runtime_trace(x)
 		local ok, err
 		local guarded_route = guarded_steps and guarded_steps[x.id]
 		local export_operation = export_steps and export_steps[x]
@@ -1020,9 +1009,9 @@ function ZEN:run(filtered_input)
 			ok, err = pcall(x.hook, table.unpack(x.args))
 		end
 		if not ok or not self.OK then
-			local msg <const> = protected_error(err, x.source)
-			runtime_error(x, msg)
-			fatal({msg=msg, linenum=x.linenum}) -- traceback print inside
+			local reason = self:diagnostic_reason(err)
+			self:trace_error(x.linenum, reason)
+			self:diagnostic_failure('Zencode line '..x.linenum..': '..reason)
 		end
 		ZEN.keyring_heap_check()
 		-- give a notice about the CACHE being used
@@ -1055,8 +1044,8 @@ function ZEN:run(filtered_input)
 	  end
    elseif CONF.exec.scope == 'given' then
 	  for name, codec in pairs(key_discovery) do CODEC[name] = codec end
-	  print(JSON.encode({CODEC = CODEC}))
-	  ZEN:debug(true) -- J64 HEAP and TRACE without input values
+	  print(JSON.encode({CODEC = self:discovery_codec()}))
+	  self:debug()
    end
    end
 
@@ -1067,10 +1056,8 @@ function ZEN:run(filtered_input)
 function zenguard(val, key) -- AKA watchdog
    local tv <const> = type(val)
    if not (tv == 'boolean' or iszen(tv)) then
-	   ZEN:debug(true)
-	   error("Zenguard detected an invalid value in HEAP: "
-			 ..key.." ("..type(val)..")", 3)
-      return nil
+	   ZEN:diagnostic_failure("Zenguard detected an invalid value in HEAP: "
+			 ..ZEN:diagnostic_slot(key).." ("..ZEN:diagnostic_type(val)..")")
    end
 end
 -- compare heap.ACK and heap.CODEC
@@ -1078,20 +1065,16 @@ function ZEN:codecguard()
    local left <const> = ACK
    local right <const> = CODEC
    local fatal <const> = CONF.missing.fatal
-   for key1, value1 in pairs(left) do
+   for key1 in pairs(left) do
       if right[key1] == nil then
-		 self:debug()
-		 error("Internal memory error: missing CODEC for "..key1)
-		 return false, key1
+		 self:diagnostic_failure("Internal memory error: missing CODEC for "..self:diagnostic_slot(key1))
       end
       -- TODO: base checks if CODEC matches
    end
    -- check for missing keys in tbl1
    for key2, _ in pairs(right) do
       if left[key2] == nil and fatal then
-		 self:debug()
-		 error("Internal memory error: unbound CODEC for "..key2)
-		 return false, key2
+		 self:diagnostic_failure("Internal memory error: unbound CODEC for "..self:diagnostic_slot(key2))
       end
    end
    return true
@@ -1162,7 +1145,6 @@ function pick_dictionary_path(path)
 		error("Dictionary not found: "..root, 2)
 	end
 	if codec.zentype ~= 'd' then
-		I.warn(codec)
 		error("Not a dictionary: "..root, 2)
 	end
 	return root, path_array, codec
@@ -1231,7 +1213,6 @@ function mayhave(obj)
 	local name = uscore(trim(obj))
 	local res = ACK[name]
 	if not res then
-		warn(name .. " not found in DATA or KEYS")
 		return nil
 	end
 	local codec = CODEC[name]

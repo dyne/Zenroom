@@ -1,4 +1,5 @@
 load ../bats_setup
+load ../diagnostic_assertions.bash
 
 write_contracts() {
     local header_input= header_argument=
@@ -146,17 +147,32 @@ EOF
     jq '."incoming AES key" = .key | del(.key) | .tag |= ("ff" + .[2:])' \
         "$TMP/vector.json" > "$TMP/tampered.json"
     sed "s/'key'/'incoming AES key'/g" "$TMP/decrypt.zen" > "$TMP/named_key.zen"
-    write_zencode_exec_input logfmt=json "$TMP/named_key.zen" "$TMP/tampered.json" > "$TMP/zencode.stdin"
-    run --separate-stderr "$ZENCODE_EXECUTABLE" < "$TMP/zencode.stdin"
-    assert_failure
-    assert_output ""
-    local heap key
-    heap=$(decode_compact_heap <<< "$stderr")
-    key=$(jq -r .key "$TMP/vector.json")
-    [[ "$stderr" == *"AES-GCM authentication failed"* ]]
-    [[ "$heap" == *"incoming_AES_key"* ]]
-    [[ "$stderr" != *"$key"* ]]
-    [[ "$heap" != *"$key"* ]]
+    diagnostic_binding 'debug=3' "$TMP/named_key.zen" "$TMP/tampered.json"
+    [[ $diagnostic_status != 0 && ! -s "$TMP/stdout" ]]
+    diagnostic_compact
+    diagnostic_metadata 'AES-GCM authentication failed'
+    diagnostic_metadata 'incoming_AES_key'
+    diagnostic_metadata 'when decrypt'
+    diagnostic_no_markers "$(jq -r .key "$TMP/vector.json")" "$(jq -r .message "$TMP/vector.json")"
+}
+
+@test "AES-GCM explicit debug hides key and plaintext across all binding streams" {
+    local key='AES-CANARY-5JNFD' plaintext='CANARY_AES_PLAINTEXT_F82QT'
+    write_contracts no_header
+    local key_hex plaintext_hex
+    key_hex=$(printf '%s' "$key" | od -An -v -tx1 | tr -d '[:space:]')
+    plaintext_hex=$(printf '%s' "$plaintext" | od -An -v -tx1 | tr -d '[:space:]')
+    jq -nc --arg key "$key_hex" --arg message "$plaintext_hex" \
+        '{key: $key, iv: "12153524c0895e81b2c28465", message: $message}' > "$TMP/input.json"
+    sed "/^When /a When debug" "$TMP/encrypt.zen" > "$TMP/debug.zen"
+    diagnostic_binding 'debug=3' "$TMP/debug.zen" "$TMP/input.json"
+    [[ $diagnostic_status == 0 ]]
+    jq -e '(.ciphertext | length > 0) and (.tag | length == 32)' "$TMP/stdout" >/dev/null 2>&1
+    diagnostic_compact
+    diagnostic_metadata 'when encrypt'
+    diagnostic_metadata 'message'
+    diagnostic_metadata '<zenroom.octet>'
+    diagnostic_no_markers "$key" "$plaintext"
 }
 
 @test "AES-GCM input discovery returns schema metadata without key values" {

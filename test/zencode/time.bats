@@ -179,7 +179,7 @@ EOF
     Then print the 'timestamp'
 EOF
     run $ZENROOM_EXECUTABLE -z -a fail_date_table_to_timestamp.data.json fail_date_table_to_timestamp.zen
-    assert_line --partial 'Date table date_table can not be converted to timestamp, 3 < 1970'
+    assert_line --partial 'Date table date_table cannot be converted to timestamp: year before 1970'
 }
 
 @test "sum of date tables and timestamp" {

@@ -132,19 +132,14 @@ static int zen_vlog(void *L, log_priority prio, int min_debug,
 
 // error reported with lua context
 void lerror(void *LL, const char *fmt, ...) {
-  char msg[MAX_ERRMSG+4];
-  int len;
   lua_State *L = (lua_State*)LL;
-  va_list argp, argp_copy;
+  va_list argp;
   va_start(argp, fmt);
-  va_copy(argp_copy, argp);
-  len = mutt_vsnprintf(msg, MAX_ERRMSG, fmt, argp);
-  msg[len] = 0x0;
-  zerror(L, "%s", msg); // logs on all platforms
+  /* The caller can catch the exception. Automatic host diagnostics decide
+   * separately which context can be made public. */
   luaL_where(L, 1); // 1 is the function which called the running function
-  lua_pushvfstring(L, fmt, argp_copy);
+  lua_pushvfstring(L, fmt, argp);
   va_end(argp);
-  va_end(argp_copy);
   lua_concat(L, 2);
   lua_error(L); // fatal
   HEDLEY_UNREACHABLE();

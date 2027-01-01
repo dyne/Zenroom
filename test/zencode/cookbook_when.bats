@@ -1727,7 +1727,8 @@ When I exit with error message 'string'
 EOF
     run $ZENROOM_EXECUTABLE -z -a when_error.data.json when_error.zen
     assert_failure
-    assert_line '[!] there is an error!'
+    assert_line '[!] Operation failed'
+    [[ $output != *'there is an error!'* ]]
 }  
 
 @test "random: create a random object" {

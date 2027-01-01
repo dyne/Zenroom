@@ -200,7 +200,7 @@ end
 -- @return pk and crypto algo
 function jose.jwk_to_pk(header, crypto)
     if header.typ ~= 'dpop+jwt' then
-        warn("JWS type is not 'dpop+jwt': "..(header.typ or 'nil'))
+        warn("JWS type is not 'dpop+jwt'")
         -- return nil
     end
     if not header.jwk then
@@ -252,7 +252,7 @@ function jose.jwk_to_pk(header, crypto)
         res = rsa.pk_from_ne(n, e)
     
     else
-        warn('Unsupported JWK key type: '..kty, 2)
+        warn('Unsupported JWK key type')
         return nil
     end
     return res, jwk_crypto

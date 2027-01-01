@@ -99,7 +99,7 @@ static int parse_prefixed_hex(char *dst, size_t dst_len, const char *value,
 	}
 	for(p = prefix_len; p < value_len; p++) {
 		if(!isxdigit((unsigned char)value[p])) {
-			_err("Invalid hex digit in %s: %c\n", name, value[p]);
+			_err("Invalid hex digit in %s\n", name);
 			return 0;
 		}
 	}
@@ -134,7 +134,7 @@ static int parse_prefixed_decimal(char *dst, size_t dst_len, const char *value,
 	}
 	for(p = prefix_len; p < value_len; p++) {
 		if(!isdigit((unsigned char)value[p])) {
-			_err("Invalid digit in %s: %c\n", name, value[p]);
+			_err("Invalid digit in %s\n", name);
 			return 0;
 		}
 	}
@@ -191,7 +191,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 	stb_c_lexer_init(&lex, configuration, configuration+len, lexbuf, sizeof(lexbuf));
 	while (stb_c_lexer_get_token(&lex)) {
 		if (lex.token == CLEX_parse_error) {
-			_err( "%s: error parsing configuration: %s\n", __func__, configuration);
+			_err("Error parsing configuration token\n");
 			return 0;
 		}
 
@@ -246,7 +246,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 			  if(strncasecmp(lex.string, "json", 4) == 0) ZZ->logformat = LOG_JSON;
 			  else if(strncasecmp(lex.string, "text", 4) == 0) ZZ->logformat = LOG_TEXT;
 			  else {
-				_err( "Invalid log format string: %s\n",lex.string);
+				_err("Invalid log format: expected text or json\n");
 				return 0;
 			  }
 			  break;
@@ -261,7 +261,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 			  if(strncasecmp(lex.string, "full", 4) == 0) ZZ->scope = SCOPE_FULL;
 			  else if(strncasecmp(lex.string, "given", 5) == 0) ZZ->scope = SCOPE_GIVEN;
 			  else {
-				_err( "Invalid scope config string: %s\n",lex.string);
+				_err("Invalid scope: expected full or given\n");
 				return 0;
 			  }
 			  break;
@@ -284,7 +284,7 @@ static int parse_configuration(zenroom_t *ZZ, const char *configuration, size_t 
 				}
 				break;
 			}
-			_err( "Invalid configuration: %s\n", lex.string);
+			_err("Unrecognized configuration token\n");
 			curconf = NIL;
 			return 0;
 
@@ -317,7 +317,7 @@ int zen_conf_parse(zenroom_t *ZZ, const char *configuration) {
 		return 0;
 	}
 	if(!parse_configuration(ZZ, configuration, len)) {
-		_err("Error parsing configuration: %s\n", configuration);
+		_err("Error parsing configuration\n");
 		return 0;
 	}
 	return 1;

@@ -123,7 +123,7 @@ hash* hash_new(lua_State *L, const char *hashtype) {
 		h->rmd160 = (dword*)zmalloc((160/32)+0x0f); SAFE_GOTO(h->rmd160, MALLOC_ERROR);
 		RMD160_init(h->rmd160);
 	} else {
-		zerror(L, "Hash algorithm not known: %s", algo);
+		zerror(L, "Hash algorithm not known");
 		return NULL; }
 	h->ref = 1;
 end:
@@ -165,7 +165,7 @@ static int lua_new_hash(lua_State *L) {
 	BEGIN();
 	const char *hashtype = luaL_optstring(L,1,"sha256");
 	hash *h = hash_new(L, hashtype); SAFE(h, CREATE_HASH_ERR);
-	func(L,"new hash type %s",hashtype);
+	func(L,"New hash context created");
 	END(1);
 }
 

@@ -21,13 +21,6 @@
 -- init script embedded at compile time.  executed in
 -- zen_load_extensions(L) usually after zen_init()
 
--- -- remap fatal and error
-function fatal(x)
-	ZEN:debug(true)
-	local msg <const> = x.msg or 'fatal error'
-	error('Zencode line '..x.linenum..': '..msg, 2)
-end
-
 _G['REQUIRED'] = {}
 
 local function protected_error(err, fallback)

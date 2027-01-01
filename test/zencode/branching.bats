@@ -633,7 +633,7 @@ Given nothing
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z invalid_transition.zen
-    assert_line --partial "Invalid transition from: init to: If I verify 'my_string' is found"
+    assert_line --partial "Invalid transition from: init at line 1"
 }
 
 @test "Nested if branching" {
@@ -697,7 +697,7 @@ EndIf
 Then print the data
 EOF
     run $ZENROOM_EXECUTABLE -z invalid_single_endif.zen
-    assert_line --partial "Ivalid branching closing at line 2: nothing to be closed"
+    assert_line --partial "Invalid branching closing at line 2: nothing to be closed"
 }
 
 @test "Invalid exit from an already closed branch" {
@@ -710,7 +710,7 @@ EndIf
 EndIf
 EOF
     run $ZENROOM_EXECUTABLE -z endif_on_closed_branch.zen
-    assert_line --partial "Ivalid branching closing at line 6: nothing to be closed"
+    assert_line --partial "Invalid branching closing at line 6: nothing to be closed"
 }
 
 @test "Nested if branching in foreach" {

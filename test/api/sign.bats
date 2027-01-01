@@ -99,6 +99,19 @@ save() {
     assert_output 'b2efa19f6c51a929e4155a8ee1df57abeef8e1b9556366551f9e1ec3ea2476b6c3bbcb93e8a23d5cfffa50f968cb84aa5e1e06bf1b884509ae35603b20999a01'
 }
 
+@test "SIGN API :: malformed signing input is absent from both host streams" {
+    local marker='CANARY_SIGN_48FJ'
+    local key status=0
+    printf -v key '%048d%s' 0 "$marker"
+    LD_LIBRARY_PATH=$R ./sign_create_tobuf eddsa "$key" 616263 > "$TMP/stdout" 2> "$TMP/stderr" || status=$?
+    [[ $status != 0 && ! -s "$TMP/stdout" ]]
+    grep -Fq 'api_sign ed25519_secret_key :: invalid hexadecimal input' "$TMP/stderr"
+    if grep -Fq -- "$marker" "$TMP/stderr"; then
+        echo 'Malformed signing input appeared in stderr'
+        return 1
+    fi
+}
+
 @test "SIGN API :: eddsa verify tobuf" {
     LD_LIBRARY_PATH=$R ./sign_verify_tobuf eddsa `cat eddsa_pk_tobuf` "$STR448" `cat eddsa_signature_tobuf` > eddsa_verification_tobuf
     save eddsa_verification_tobuf

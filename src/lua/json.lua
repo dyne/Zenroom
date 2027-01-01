@@ -409,11 +409,18 @@ local function parse_string(str, i)
 end
 
 
+local function reject_number(str, i)
+  if type(warn) == "function" then
+    warn("JSON numeric parse/overflow rejected")
+  end
+  decode_error(str, i, "invalid number")
+end
+
 local function parse_number(str, i)
   local x = next_char(str, i, delim_chars)
   local s = str:sub(i, x - 1)
   if not is_legacy_compatible_json_number(s) then
-    decode_error(str, i, "invalid number '" .. s .. "'")
+    reject_number(str, i)
   end
   local is_integer = (not s:find("%.")) and (not s:find("[eE]"))
   if is_integer and type(BIG) == "table" and type(BIG.from_decimal) == "function" then
@@ -425,10 +432,7 @@ local function parse_number(str, i)
   end
   local n = tonumber(s)
   if not n or n ~= n or n <= -math.huge or n >= math.huge then
-    if type(warn) == "function" and (not n or n ~= n or n <= -math.huge or n >= math.huge) then
-      warn("JSON numeric parse/overflow rejected: " .. s)
-    end
-    decode_error(str, i, "invalid number '" .. s .. "'")
+    reject_number(str, i)
   end
   return n, x
 end
