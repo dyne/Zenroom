@@ -48,7 +48,9 @@ local crypto = {
           -- here methods have names different from sign, verify, etc.
           methods = { sign   = 'mldsa44_signature',
                       verify = 'mldsa44_verify',
-                      pubgen = 'mldsa44_pubgen'  }
+                      pubgen = 'mldsa44_pubgen'  },
+          -- lib verify takes (pk, sig, msg) instead of (pk, msg, sig)
+          verify_sig_first = true
         },
         { IANA = 'RS256',
           keyring = 'rsa',
@@ -81,11 +83,18 @@ local function _lookup(id)
     for _,v in ipairs(crypto.algos) do
         if _is_found(v,id) then
             local lib <const> = require_once(v.lib)
+            local verify = lib[v.methods.verify or 'verify']
+            if v.verify_sig_first then
+                local lib_verify <const> = verify
+                verify = function(pk, msg, sig)
+                    return lib_verify(pk, sig, msg)
+                end
+            end
             res = { IANA = v.IANA,
                     keyname = v.keyring,
                     class = lib, -- direct access to lib methods
                     sign =   lib[v.methods.sign   or 'sign'],
-                    verify = lib[v.methods.verify or 'verify'],
+                    verify = verify, -- always called as (pk, msg, sig)
                     pubgen = lib[v.methods.pubgen or 'pubgen']
                   }
         end

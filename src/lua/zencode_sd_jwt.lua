@@ -399,7 +399,7 @@ IfWhen("verify signed selective disclosure '' issued by '' is valid", function(o
     local algo <const> = jwt.header.alg:string()
     local crypto <const> = CRYPTO.load(algo)
     -- if jwt.header.alg == O.from_string("ES256") then
-    local iss_pk <const> = load_pubkey_compat(by, algo:lower())
+    local iss_pk <const> = load_pubkey_compat(by, crypto.keyname)
     local compact = signed_sd.compact and signed_sd.compact:str() or nil
     local b64header
     local b64payload

@@ -282,23 +282,30 @@ EOF
 }
 
 
-# @test "Verify SD Payload signed with ML-DSA-44" {
-#     cat <<EOF | zexe sd_payload_mldsa44.zen sd_payload_mldsa44.out.json
-# Scenario 'sd_jwt'
+@test "Verify SD Payload signed with ML-DSA-44" {
+    cat <<EOF | zexe sd_payload_mldsa44_verify.zen sd_payload_mldsa44.out.json
+Scenario 'sd_jwt'
+Scenario 'qp'
 
-# Given I have a 'mldsa44 public key'
-# and I have a 'decoded selective disclosure' named 'signed selective disclosure'
+Given I have a 'mldsa44 public key'
+and I have a 'decoded selective disclosure' named 'signed selective disclosure'
 
-# When I verify signed selective disclosure 'signed_selective_disclosure' issued by 'Alice' is valid
+When I verify signed selective disclosure 'signed_selective_disclosure' issued by 'Alice' is valid
 
-# Then print data
-# EOF
-#     assert_success
-#     # save_output sd_payload_mldsa44.out.json
-#     # cat sd_payload_mldsa44.out.json | >&3 jq .
-# }
+Then print the string 'signature verified'
+EOF
+    save_output sd_payload_mldsa44_verify.out.json
+    assert_output '{"output":["signature_verified"]}'
+}
 
-
+@test "Fail to verify a tampered SD Payload signed with ML-DSA-44" {
+    jq -c '.signed_selective_disclosure.jwt.payload.sub = "user 43"' \
+        $BATS_FILE_TMPDIR/sd_payload_mldsa44.out.json > $BATS_FILE_TMPDIR/sd_payload_mldsa44_tampered.json
+    run $ZENROOM_EXECUTABLE -z -a sd_payload_mldsa44_tampered.json \
+        $R/docs/examples/zencode_cookbook/$SUBDOC/sd_payload_mldsa44_verify.zen
+    assert_failure
+    assert_output --partial 'The issuer signature is not valid'
+}
 
 @test "Import and export SD Payload" {
 
