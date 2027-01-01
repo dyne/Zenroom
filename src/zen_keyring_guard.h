@@ -1,8 +1,8 @@
 /* This file is part of Zenroom (https://zenroom.dyne.org)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
-#ifndef ZEN_KEYRING_GUARD_H
-#define ZEN_KEYRING_GUARD_H
+#ifndef SRC_ZEN_KEYRING_GUARD_H_
+#define SRC_ZEN_KEYRING_GUARD_H_
 
 #include <lua.h>
 #include <zen_keyring_pool.h>
@@ -37,4 +37,4 @@ HEDLEY_PRIVATE void zen_keyring_bind_output_dispatch(lua_State *L, int input);
 HEDLEY_PRIVATE void zen_keyring_bind_jwk_steps(lua_State *L, int ast);
 HEDLEY_PRIVATE void zen_keyring_clear_jwk_state(lua_State *L);
 
-#endif
+#endif  // SRC_ZEN_KEYRING_GUARD_H_

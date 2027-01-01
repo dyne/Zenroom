@@ -1,8 +1,8 @@
 /* This file is part of Zenroom (https://zenroom.dyne.org)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
-#ifndef ZEN_KEYRING_EGRESS_H
-#define ZEN_KEYRING_EGRESS_H
+#ifndef SRC_ZEN_KEYRING_EGRESS_H_
+#define SRC_ZEN_KEYRING_EGRESS_H_
 
 #include <zen_keyring_pool.h>
 
@@ -91,4 +91,4 @@ HEDLEY_PRIVATE bool zen_keyring_emit_value(
 HEDLEY_PRIVATE bool zen_keyring_emit_label(const struct zen_keyring_emitter *out, const char *label);
 HEDLEY_PRIVATE size_t zen_keyring_stdout_write(void *unused, const unsigned char *data, size_t size);
 
-#endif
+#endif  // SRC_ZEN_KEYRING_EGRESS_H_

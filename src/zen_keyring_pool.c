@@ -3,7 +3,7 @@
  */
 #include <stdlib.h>
 #include <zen_keyring_pool.h>
-#include "operation_scratch.h"
+#include <operation_scratch.h>
 #include <zen_keyring_ingress.h>
 
 /* Each address represents exactly one presence operation. The issuer has
@@ -1480,7 +1480,8 @@ static enum zen_keyring_result prepare_extra_export(
 		const struct zen_keyring_binding *source = zen_keyring_resolve_source(
 			Z, &member->identity, member->name, owner->export_actor);
 		const struct zen_keyring_bound_ref *ring = &doc->plain;
-		if(!source || source->source_array || member->route != source->route || !source_used_in_ring(owner->map, ring, source->route))
+		if(!source || source->source_array || member->route != source->route
+		   || !source_used_in_ring(owner->map, ring, source->route))
 			return ZEN_KEYRING_DENIED;
 		event.source_encoding = source->source;
 		if(event.source_encoding != ZEN_SOURCE_STRING && event.source_encoding != ZEN_SOURCE_BASE64)
