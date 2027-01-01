@@ -115,6 +115,12 @@ static bool observe_consumer(void *context, const unsigned char *key, size_t len
 		consumer_trace.sources++;
 	} else {
 		const struct keyring_slot *slot = &owner->map->slots[args->type];
+#ifndef __EMSCRIPTEN__
+		if(owner->workspace.data || !scratch)
+			assert(owner->pool.access_mode == SFPOOL_READONLY);
+		else
+			assert(owner->pool.access_mode == SFPOOL_READWRITE);
+#endif
 		assert(slot->data == key && slot->first_len == length && slot->second_len == second_len);
 		assert_pool_range(&owner->pool, key, length);
 		if(second_len) {
@@ -443,7 +449,7 @@ static enum zen_keyring_result fixture_use(
 	const struct zen_keyring_authority *authority = zen_keyring_presence_authority(type, part);
 	enum zen_keyring_result status = zen_keyring_ref_check(Z, L, index, authority, type, part);
 	if(status != ZEN_KEYRING_OK) return status;
-	const struct keyring_borrow grant = { type, part, check };
+	const struct keyring_borrow grant = { type, part, check, true };
 	return keyring_use(Z, lua_touserdata(L, index), &grant, type, part, scratch, false, fixture);
 }
 
@@ -595,6 +601,12 @@ static void check_lifetime(zenroom_t *Z, zenroom_t *other) {
 	check_empty_request(clean);
 	assert(lua_getglobal(clean->lua, "CODE") == LUA_TNIL);
 	lua_pop(clean->lua, 1);
+#ifndef __EMSCRIPTEN__
+	/* This fixture deliberately inserts a slot between requests, outside
+	 * the native entry that normally restores write access. */
+	assert(clean->keyring_pool->access_mode == SFPOOL_NOACCESS);
+	assert(sfpool_unlock(clean->keyring_pool));
+#endif
 	run_lua(clean->lua, "seed_test_slot()");
 	before_abort = seed_calls;
 	assert(zen_exec_zencode(clean, NULL) != SUCCESS);
@@ -2773,7 +2785,7 @@ int main(void) {
 	assert(zen_keyring_ref_check(Z, L, 1, fsp_check, ZEN_KEYRING_ISSUER, ZEN_KEYRING_ISSUER_X) == ZEN_KEYRING_DENIED);
 	assert(zen_keyring_ref_check(Z, L, 1, issuer_x_check, ZEN_KEYRING_FSP, ZEN_KEYRING_VALUE) == ZEN_KEYRING_DENIED);
 	assert(zen_keyring_ref_check(Z, L, 1, issuer_x_check, ZEN_KEYRING_ISSUER, ZEN_KEYRING_ISSUER_Y) == ZEN_KEYRING_DENIED);
-	const struct keyring_borrow grant = { ZEN_KEYRING_ISSUER, ZEN_KEYRING_ISSUER_X, check };
+	const struct keyring_borrow grant = { ZEN_KEYRING_ISSUER, ZEN_KEYRING_ISSUER_X, check, true };
 	const struct keyring_write writer = { ZEN_KEYRING_FSP, populate };
 	const struct zen_keyring_identity *identity = lua_touserdata(L, 1);
 	unsigned int free_before = Z->keyring_pool->free_count;

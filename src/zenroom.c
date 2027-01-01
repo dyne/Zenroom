@@ -885,7 +885,10 @@ static int zen_exec_protected(zenroom_t *Z, const char *script, bool zencode,
 	if(inputs) lua_zenheapguard(L, 0);
 	free(args.route_path);
 	zen_keyring_ingress_release(&args.ingress);
-	zen_keyring_request_cleanup(Z);
+	if(!zen_keyring_request_cleanup(Z) && status == LUA_OK) {
+		args.stage_error = "Could not protect the keyring pool";
+		status = LUA_ERRRUN;
+	}
 	if(inputs) {
 		zen_keyring_clear_jwk_state(L);
 		if(args.guarded) discard_request_roots(L);

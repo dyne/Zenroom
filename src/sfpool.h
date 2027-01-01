@@ -64,6 +64,10 @@
 #define struct_align 8
 #endif
 
+enum sfpool_access {
+  SFPOOL_READWRITE = 0, SFPOOL_READONLY, SFPOOL_NOACCESS, SFPOOL_ACCESS_UNKNOWN
+};
+
 // Memory pool structure
 typedef struct __attribute__((aligned(struct_align))) sfpool_t {
   uint8_t *buffer; // raw
@@ -75,6 +79,7 @@ typedef struct __attribute__((aligned(struct_align))) sfpool_t {
   uint32_t block_size;
   size_t arena_size;
   uintptr_t owner_address; // Reject copies before reading their backing pointers.
+  enum sfpool_access access_mode;
 #ifdef PROFILING
   uint32_t *hits;
   uint32_t hits_total;
@@ -106,6 +111,8 @@ static inline uint32_t *sfpool_live_sizes(const sfpool_t *pool) {
 
 static inline size_t sfpool_live_index(const sfpool_t *pool, const void *ptr) {
   if (!sfpool_is_owner(pool) || pool->data == NULL || ptr == NULL) return SIZE_MAX;
+  if (pool->access_mode != SFPOOL_READWRITE && pool->access_mode != SFPOOL_READONLY)
+    return SIZE_MAX;
   uintptr_t addr = (uintptr_t)ptr;
   uintptr_t base = (uintptr_t)pool->data;
   if (addr < base) return SIZE_MAX;
@@ -128,6 +135,31 @@ static inline void sfpool_record_request(sfpool_t *pool, size_t size, bool hit) 
 #endif
 
 /** @cond */
+
+static inline bool sfpool_set_access(sfpool_t *pool, enum sfpool_access mode) {
+#if defined(__EMSCRIPTEN__)
+  (void)pool;
+  (void)mode;
+  return false;
+#else
+  size_t extent = sfpool_backing_extent(pool);
+  if (!extent || !pool->data) return false;
+  if (pool->access_mode == mode) return true;
+#if defined(_WIN32)
+  DWORD previous;
+  DWORD protection = mode == SFPOOL_NOACCESS ? PAGE_NOACCESS :
+                     mode == SFPOOL_READONLY ? PAGE_READONLY : PAGE_READWRITE;
+  bool ok = VirtualProtect(pool->buffer, extent, protection, &previous) != 0;
+#else
+  int protection = mode == SFPOOL_NOACCESS ? PROT_NONE :
+                   mode == SFPOOL_READONLY ? PROT_READ : (PROT_READ | PROT_WRITE);
+  bool ok = mprotect(pool->buffer, extent, protection) == 0;
+#endif
+  // A failed protection change can leave only part of the range accessible.
+  pool->access_mode = ok ? mode : SFPOOL_ACCESS_UNKNOWN;
+  return ok;
+#endif
+}
 
 static inline bool sfutil_random_fill(uint8_t *dst, size_t size) {
 #if defined(__EMSCRIPTEN__)
@@ -300,8 +332,8 @@ static inline void sfutil_secfree(void *ptr, size_t size) {
  * Keep each initialized sfpool_t at its original address. Pass a pointer
  * to it instead of copying it. Use one pool per thread or serialize access.
  * Each request uses one block. There is no heap fallback.
- * Keep the system random source
- * available through teardown. If an overwrite fails, Sailfish exits
+ * Keep the system random source available through teardown.
+ * If an overwrite fails, Sailfish exits
  * the native process or aborts the WebAssembly instance.
  * @{
  */
@@ -362,12 +394,54 @@ static inline size_t sfpool_init(sfpool_t *pool, size_t nmemb, size_t blocksize)
 
 
 /**
+ * @brief Prevents reads and writes to the whole pool, preserving its contents.
+ *
+ * This changes page permissions for every thread. It neither encrypts
+ * the bytes nor locks pages in RAM. Stop all users before changing access.
+ * A direct access through a block pointer can fault while the pool is locked.
+ * Repeating a successful mode change is safe. Check every return value.
+ * After a system error, stop using block pointers until a change succeeds.
+ *
+ * @param pool Original live pool.
+ * @return True on success. False for an inactive pool, a copy, a system
+ * error or WebAssembly, where all three access functions are unsupported.
+ */
+static inline bool sfpool_lock(sfpool_t *pool) {
+  return sfpool_set_access(pool, SFPOOL_NOACCESS);
+}
+
+/**
+ * @brief Allows reads and prevents writes to every block.
+ *
+ * Call directly from either locked or writable mode. The same restrictions
+ * as sfpool_lock() apply. A direct write can fault.
+ *
+ * @param pool Original live pool.
+ * @return True if the pool is now read-only. False on failure or WebAssembly.
+ */
+static inline bool sfpool_readonly(sfpool_t *pool) {
+  return sfpool_set_access(pool, SFPOOL_READONLY);
+}
+
+/**
+ * @brief Restores reads, writes and allocator operations for the whole pool.
+ *
+ * @param pool Original live pool.
+ * @return True if the pool is now writable. False on failure or WebAssembly.
+ */
+static inline bool sfpool_unlock(sfpool_t *pool) {
+  return sfpool_set_access(pool, SFPOOL_READWRITE);
+}
+
+/**
  * @brief Wipes the pool before process exit without freeing its buffer.
  *
  * Use this when the process can overwrite memory but cannot release it.
  * Stop all users first. Two random passes cover every block, the size
  * table and padding. All block pointers become invalid. The pool rejects
  * further allocations. Only sfpool_teardown() can release the buffer.
+ * Wipe and teardown restore write access when needed. If the OS denies
+ * it, the process exits without releasing unwiped storage.
  *
  * Normally call sfpool_teardown() alone. It already calls sfpool_wipe().
  * NULL, zero-initialized, failed, wiped and torn-down pools are ignored.
@@ -378,6 +452,7 @@ static inline size_t sfpool_init(sfpool_t *pool, size_t nmemb, size_t blocksize)
 static inline void sfpool_wipe(sfpool_t *restrict pool) {
   size_t extent = sfpool_backing_extent(pool);
   if (!extent || !pool->data) return;
+  if (pool->access_mode != SFPOOL_READWRITE && !sfpool_unlock(pool)) _Exit(EXIT_FAILURE);
   sfutil_overwrite(pool->buffer, extent);
   // Keep only what teardown needs. The embedded free list is now random.
   *pool = (sfpool_t){
@@ -410,7 +485,8 @@ static inline void sfpool_teardown(sfpool_t *restrict pool) {
  *
  * Initialize the requested bytes before reading them. The block may
  * still contain a free-list pointer. Release it with sfpool_free().
- * Zero, oversize and exhausted requests return NULL.
+ * Zero, oversize and exhausted requests return NULL. Allocation requires
+ * read/write mode.
  *
  * @param opaque Pointer to the memory pool structure.
  * @param size Size of the memory block to allocate.
@@ -419,6 +495,7 @@ static inline void sfpool_teardown(sfpool_t *restrict pool) {
 static inline void *sfpool_malloc(void *restrict opaque, const size_t size) {
   sfpool_t *pool = (sfpool_t*)opaque;
   if (!sfpool_is_owner(pool) || pool->data == NULL || size == 0) return NULL;
+  if (pool->access_mode != SFPOOL_READWRITE) return NULL;
   if (size > pool->block_size || pool->free_list == NULL) {
 #ifdef PROFILING
     sfpool_record_request(pool, size, false);
@@ -441,13 +518,15 @@ static inline void *sfpool_malloc(void *restrict opaque, const size_t size) {
  * @brief Overwrites a whole block twice with fresh random bytes before reuse.
  *
  * Pass the start of a live block from this pool. NULL, interior pointers
- * and foreign addresses have no effect. Discard all aliases after release.
+ * and foreign addresses have no effect. Outside read/write mode this call
+ * does nothing. Discard all aliases after release.
  *
  * @param opaque Pointer to the memory pool structure.
  * @param ptr Pointer to the memory block to free.
  */
 static inline void sfpool_free(void *restrict opaque, void *ptr) {
   sfpool_t *pool = (sfpool_t*)opaque;
+  if (!sfpool_is_owner(pool) || pool->access_mode != SFPOOL_READWRITE) return;
   size_t index = sfpool_live_index(pool, ptr);
   if (index == SIZE_MAX) return;
   // Overwrite the block before returning it to the free list.
@@ -468,6 +547,8 @@ static inline void sfpool_free(void *restrict opaque, void *ptr) {
  * twice and preserves the live prefix. Newly exposed bytes on growth are
  * unspecified. If growth exceeds the block size, the allocation and its
  * bytes are retained and NULL is returned.
+ * Outside read/write mode every request returns NULL and leaves the
+ * original block intact, including a request for zero bytes.
  *
  * @param opaque Pointer to the memory pool structure.
  * @param ptr Pointer to the memory block to reallocate.
@@ -476,6 +557,7 @@ static inline void sfpool_free(void *restrict opaque, void *ptr) {
  */
 static inline void *sfpool_realloc(void *restrict opaque, void *ptr, const size_t size) {
   sfpool_t *pool = (sfpool_t*)opaque;
+  if (!sfpool_is_owner(pool) || pool->access_mode != SFPOOL_READWRITE) return NULL;
   if (ptr == NULL) {
     return sfpool_malloc(pool, size);
   }
@@ -502,6 +584,8 @@ static inline void *sfpool_realloc(void *restrict opaque, void *ptr, const size_
  *
  * A raw pointer carries no allocation generation. If an address is reused,
  * the caller must discard all pointers from the former allocation.
+ * Works in read-only mode. Returns zero while locked or if the last
+ * protection change failed.
  *
  * @param opaque Pointer to the memory pool structure.
  * @param ptr Pointer to check.
