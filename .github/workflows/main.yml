@@ -272,7 +272,7 @@ jobs:
     name: 🍎 Apple OSX check tests
     needs: [reuse, c-lint, lua-lint]
     if: github.event_name == 'pull_request'
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -436,7 +436,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15]
         python-version: ["3.12"]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -700,7 +700,7 @@ jobs:
   apple-release:
     name: 🍎 apple osx and ios release build
     needs: [semantic-release]
-    runs-on: macos-latest
+    runs-on: macos-15
     if: needs.semantic-release.outputs.release == 'True'
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
