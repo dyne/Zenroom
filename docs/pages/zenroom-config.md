@@ -163,22 +163,36 @@ during the run phase.
 
 Syntax and values: **memblocknum=dec (default 23)**, **memblocksize=dec (default 4096)**
 
-These options set the number and size of blocks in each VM's reserved keyring
-arena. Specify each option at most once as a positive decimal integer in a
-comma-separated configuration. Block sizes must be powers of two. The default
-allows one block for each of the 21 key types, one for the slot map and one for
-temporary workspace. The issuer components share a block.
+Each VM stores its Zencode keyring in a guarded Sailfish pool. Ordinary Lua
+objects and octets use the system allocator. Cortex-M builds start without a
+keyring pool because they lack an OS entropy source.
 
-The native layout is exercised by `make check-keyring-pool` on Linux and
-`make -f build/wasm.mk check-keyring-pool` under Node using the WebAssembly
-toolchain. The tests use synthetic data.
+`memblocknum` sets the number of blocks and `memblocksize` sets the size of
+each block in bytes. Use positive decimal integers and specify each option
+at most once, as in `memblocknum=23,memblocksize=4096`. The block size must
+be a power of two.
 
-Ordinary Lua objects and octets use the system allocator. The existing keyring
-API keeps its current storage until the guarded transition. Builds for Cortex-M
-have no OS entropy provider for the pool and start without a reserved arena.
+The default pool has room for all 21 key types, the slot map and one block
+of temporary workspace. Each key must fit in one block, including both
+components of an issuer key.
+
+Some operations need more workspace than one block can hold. For these,
+Zenroom allocates a separate single-block Sailfish pool and releases it
+when the operation finishes. With the default settings, key generation
+can use up to 64 KiB of workspace. Operations on existing keys can use
+up to 2 MiB.
+
+On Linux, `zenroom -s -z` must reserve workspace before enabling seccomp.
+If the block size is below 64 KiB, Zenroom reserves a separate 64 KiB
+workspace. Otherwise it uses one block from the keyring pool. Operations
+that exceed the available workspace fail.
+
+To test the pool with synthetic data, run `make check-keyring-pool` on Linux
+or `make -f build/wasm.mk check-keyring-pool` with Node and the WebAssembly
+toolchain.
 
 The vendored [Sailfish Pool](https://github.com/dyne/sailfish-pool) header comes
-from local commit `db53b8aba4e606a6c7a5fef532b3adacb38038fe` and uses the
+from commit `db53b8aba4e606a6c7a5fef532b3adacb38038fe` and uses the
 GPL-3.0-or-later license in `LICENSES/GPL-3.0-or-later.txt`.
 Run `sha256sum -c src/sfpool.sha256` from the repository root to verify the
 pin. Sailfish takes release entropy directly from the OS or JavaScript host.
