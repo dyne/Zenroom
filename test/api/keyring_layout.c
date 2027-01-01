@@ -8,13 +8,23 @@
 #include <assert.h>
 #include <stdio.h>
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <errno.h>
+#include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/wait.h>
 #include <unistd.h>
 static ssize_t test_random(void *ptr, size_t len, unsigned int flags);
+static int denied_access = -1;
+static int test_mprotect(void *base, size_t length, int prot) {
+	if(prot != denied_access) return mprotect(base, length, prot);
+	errno = EACCES;
+	return -1;
+}
+#define mprotect test_mprotect
 #define getrandom test_random
 #endif
 #include "sfpool.h"
+#undef mprotect
 #undef getrandom
 
 static unsigned int allocation_attempts;
@@ -120,6 +130,44 @@ static void check_aes_inverse_schedule(void) {
 	puts("keyring consumers: scalar AES forward and inverse key schedules passed the AES-128 block vector");
 }
 
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+static bool unexpected_read(void *arg, const unsigned char *first, size_t first_len,
+			   const unsigned char *second, size_t second_len, unsigned char *scratch) {
+	(void)arg; (void)first; (void)first_len; (void)second; (void)second_len; (void)scratch;
+	assert(0 && "read-only protection failed but the key was passed to a consumer");
+	return false;
+}
+
+static void check_access_failures(void) {
+	zenroom_t vm = { .sfpool_blocknum = 3, .sfpool_blocksize = ZEN_KEYRING_BLOCK_SIZE };
+	assert(zen_keyring_pool_setup(&vm));
+	assert(zen_keyring_enter(&vm, ZEN_KEYRING_REQUEST));
+	struct fixture f = { .vm = &vm, .first = 32, .succeed = true };
+	assert(insert(&f, ZEN_KEYRING_EDDSA) == ZEN_KEYRING_OK);
+	struct zen_keyring_identity identity;
+	assert(zen_keyring_store_identity(&vm, &identity));
+	const struct keyring_borrow grant = { ZEN_KEYRING_EDDSA, ZEN_KEYRING_VALUE, unexpected_read, true };
+	denied_access = PROT_READ;
+	assert(keyring_use(&vm, &identity, &grant, grant.type, grant.part, 16, true, NULL)
+	       == ZEN_KEYRING_OPERATION_FAILED);
+	assert(vm.keyring_pool->access_mode == SFPOOL_READWRITE);
+	assert(!((struct keyring_owner *)vm.keyring_pool)->workspace.buffer);
+	assert_slot(&vm, ZEN_KEYRING_EDDSA, 32, 0);
+	denied_access = PROT_NONE;
+	assert(!zen_keyring_request_cleanup(&vm));
+	zen_keyring_leave(&vm, ZEN_KEYRING_REQUEST, false);
+	assert(!map_of(&vm) && !zen_keyring_store_matches(&vm, &identity));
+	denied_access = PROT_READ | PROT_WRITE;
+	assert(!zen_keyring_enter(&vm, ZEN_KEYRING_REQUEST));
+	denied_access = -1;
+	assert(zen_keyring_enter(&vm, ZEN_KEYRING_REQUEST));
+	assert(zen_keyring_request_cleanup(&vm));
+	zen_keyring_leave(&vm, ZEN_KEYRING_REQUEST, true);
+	zen_keyring_pool_release(&vm);
+	puts("keyring access: denied read, lock and unlock handled before reuse");
+}
+#endif
+
 static void check_generation_binding(void) {
 	zenroom_t vm = { .sfpool_blocknum = 3, .sfpool_blocksize = ZEN_KEYRING_BLOCK_SIZE };
 	assert(zen_keyring_pool_setup(&vm));
@@ -154,10 +202,15 @@ static void check_generation_binding(void) {
 	assert(zen_keyring_resolve_binding(&vm, &identity, "keyring", NULL, &binding)
 	       == ZEN_KEYRING_MISSING);
 
-	zen_keyring_request_cleanup(&vm);
+	assert(zen_keyring_request_cleanup(&vm));
 	zen_keyring_leave(&vm, ZEN_KEYRING_REQUEST, true);
+#ifndef __EMSCRIPTEN__
+	assert(vm.keyring_pool->access_mode == SFPOOL_NOACCESS);
+	assert(!sfpool_malloc(vm.keyring_pool, 1));
+#endif
 	assert(zen_keyring_generate(&vm, &identity, "alice", &generator, &f) == ZEN_KEYRING_EXPIRED);
 	assert(zen_keyring_enter(&vm, ZEN_KEYRING_REQUEST));
+	assert(vm.keyring_pool->access_mode == SFPOOL_READWRITE);
 	assert(zen_keyring_store_identity(&vm, &identity));
 	assert(zen_keyring_generate(&vm, &identity, "alice", &generator, &f) == ZEN_KEYRING_OK);
 	zen_keyring_request_cleanup(&vm);
@@ -610,6 +663,7 @@ int main(int argc, char **argv) {
 #endif
 #endif
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
+	check_access_failures();
 	for(int fail = 1; fail <= 2; fail++) {
 		int receipts[2];
 		assert(pipe(receipts) == 0);

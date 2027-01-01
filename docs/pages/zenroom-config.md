@@ -182,6 +182,19 @@ when the operation finishes. With the default settings, key generation
 can use up to 64 KiB of workspace. Operations on existing keys can use
 up to 2 MiB.
 
+On native builds, Zenroom wipes the keys at the end of a guarded Zencode
+request and locks the pool until the next request or shutdown. During
+operations such as EdDSA signing, Zenroom makes the keyring read-only
+when the operation can keep its writable workspace outside the pool.
+Operations that write to the slot map or use a block in the same pool
+need write access.
+
+These permissions apply to every thread in the process. They leave the
+bytes in plaintext. WebAssembly and the Linux seccomp child skip page
+protection. Both still wipe secrets. If the OS refuses a required mode
+change, the operation fails. If Zenroom cannot restore write access for
+cleanup, it exits.
+
 On Linux, `zenroom -s -z` must reserve workspace before enabling seccomp.
 If the block size is below 64 KiB, Zenroom reserves a separate 64 KiB
 workspace. Otherwise it uses one block from the keyring pool. Operations
@@ -195,7 +208,7 @@ or `make -f build/wasm.mk check-keyring-pool` with Node and the WebAssembly
 toolchain.
 
 The vendored [Sailfish Pool](https://github.com/dyne/sailfish-pool) header comes
-from commit `bf33b2472d8b89164cb913729f9cbe8ad3ffe197` and uses the
+from commit `3d53b4124b3a7a0cd402a7a77a15cfdf60022f2b` and uses the
 GPL-3.0-or-later license in `LICENSES/GPL-3.0-or-later.txt`.
 Run `sha256sum -c src/sfpool.sha256` from the repository root to verify the
 pin. Sailfish takes release entropy directly from the OS or JavaScript host.

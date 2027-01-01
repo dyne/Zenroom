@@ -157,7 +157,7 @@ HEDLEY_PRIVATE bool zen_keyring_store_matches(
 	const zenroom_t *Z, const struct zen_keyring_identity *identity);
 HEDLEY_PRIVATE bool zen_keyring_store_revoke(zenroom_t *Z);
 HEDLEY_PRIVATE bool zen_keyring_enter(zenroom_t *Z, enum zen_keyring_boundary boundary);
-HEDLEY_PRIVATE void zen_keyring_request_cleanup(zenroom_t *Z);
+HEDLEY_PRIVATE bool zen_keyring_request_cleanup(zenroom_t *Z);
 HEDLEY_PRIVATE void zen_keyring_leave(zenroom_t *Z, enum zen_keyring_boundary boundary, bool success);
 HEDLEY_PRIVATE enum zen_keyring_result zen_keyring_store_check(
 	const zenroom_t *Z, const struct zen_keyring_identity *identity,

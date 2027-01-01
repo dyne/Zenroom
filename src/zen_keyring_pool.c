@@ -61,8 +61,9 @@ bool zen_keyring_enter(zenroom_t *Z, enum zen_keyring_boundary boundary) {
 	return true;
 }
 
-void zen_keyring_request_cleanup(zenroom_t *Z) {
+bool zen_keyring_request_cleanup(zenroom_t *Z) {
 	(void)Z;
+	return true;
 }
 
 void zen_keyring_leave(zenroom_t *Z, enum zen_keyring_boundary boundary, bool success) {
@@ -380,6 +381,16 @@ struct keyring_owner {
 static_assert(sizeof(struct keyring_map) <= ZEN_KEYRING_BLOCK_SIZE,
 	      "keyring map must fit in one block");
 
+static bool can_protect_pages(const struct keyring_owner *owner) {
+#ifdef __EMSCRIPTEN__
+	(void)owner;
+	return false;
+#else
+	/* The isolated child's syscall filter forbids mprotect. */
+	return !owner->isolated_child;
+#endif
+}
+
 /* Numeric identities cannot revive when an allocator reuses a VM address. */
 static atomic_uint last_owner_identity;
 
@@ -451,6 +462,10 @@ bool zen_keyring_enter(zenroom_t *Z, enum zen_keyring_boundary boundary) {
 	case ZEN_KEYRING_REQUEST:
 	case ZEN_KEYRING_CLOSE:
 		if(owner->request != KEYRING_IDLE) return false;
+		if(can_protect_pages(owner) && !sfpool_unlock(&owner->pool)) {
+			if(boundary == ZEN_KEYRING_CLOSE) _Exit(EXIT_FAILURE);
+			return false;
+		}
 		if(boundary == ZEN_KEYRING_REQUEST) owner->request = KEYRING_EXECUTING;
 		owner->closing = boundary == ZEN_KEYRING_CLOSE;
 		reset_store(owner);
@@ -465,14 +480,16 @@ bool zen_keyring_enter(zenroom_t *Z, enum zen_keyring_boundary boundary) {
 	return false;
 }
 
-void zen_keyring_request_cleanup(zenroom_t *Z) {
-	if(!Z->keyring_pool) return;
+bool zen_keyring_request_cleanup(zenroom_t *Z) {
+	if(!Z->keyring_pool) return true;
 	struct keyring_owner *owner = (struct keyring_owner *)Z->keyring_pool;
 	if(owner->busy || owner->closing || owner->request != KEYRING_EXECUTING) abort();
 	/* Keep host callbacks from entering or closing this VM while we report. */
 	owner->request = KEYRING_FINISHING;
 	reset_store(owner);
 	owner->stepping = false;
+	/* An ordinary Lua VM has no guarded ingress and may itself be sandboxed. */
+	return Z->keyring_ingress_denied || !can_protect_pages(owner) || sfpool_lock(&owner->pool);
 }
 
 void zen_keyring_leave(zenroom_t *Z, enum zen_keyring_boundary boundary, bool success) {
@@ -518,6 +535,7 @@ void zen_keyring_pool_release(zenroom_t *Z) {
 bool zen_keyring_prepare_isolated_child(zenroom_t *Z) {
 	struct keyring_owner *owner = (struct keyring_owner *)Z->keyring_pool;
 	if(!owner || owner->request != KEYRING_IDLE) return false;
+	if(!sfpool_unlock(&owner->pool)) return false;
 	if(owner->pool.block_size < ZEN_KEYRING_MAX_WORKSPACE &&
 	   !sfpool_init(&owner->workspace, 1, ZEN_KEYRING_MAX_WORKSPACE)) return false;
 	owner->isolated_child = true;
@@ -560,6 +578,7 @@ struct keyring_borrow {
 	enum zen_keyring_part part;
 	bool (*run)(void *, const unsigned char *, size_t,
 		    const unsigned char *, size_t, unsigned char *);
+	bool readonly;
 };
 
 static sfpool_t *workspace_pool(struct keyring_owner *owner, size_t length) {
@@ -733,9 +752,16 @@ static inline enum zen_keyring_result keyring_use(
 		second_len = slot->second_len;
 	}
 	struct keyring_native_operation native = { grant, arg, first, second, first_len, second_len, scratch };
-	bool succeeded = leaf_len ? AMCL_(scratch_run)(scratch + scratch_len, leaf_len,
-						       keyring_native_operation, &native) :
-				    keyring_native_operation(&native);
+	/* Writable scratch can share the arena with the key. KEM and FSP
+	 * also write results into the slot map, so they never request this. */
+	const bool protect = grant->readonly && scratch_pool != pool && can_protect_pages(owner);
+	bool succeeded = false;
+	if(!protect || sfpool_readonly(pool)) {
+		succeeded = leaf_len ? AMCL_(scratch_run)(scratch + scratch_len, leaf_len,
+							  keyring_native_operation, &native) :
+				       keyring_native_operation(&native);
+	}
+	if(protect && !sfpool_unlock(pool)) _Exit(EXIT_FAILURE);
 	release_workspace(owner, scratch_pool, scratch);
 	owner->busy = false;
 	return succeeded ? ZEN_KEYRING_OK : ZEN_KEYRING_OPERATION_FAILED;
@@ -751,7 +777,7 @@ enum zen_keyring_result zen_keyring_run_operation(
 	enum zen_keyring_result result = zen_keyring_route_check(Z, identity, route, authority,
 								type, operation->part);
 	if(result != ZEN_KEYRING_OK) return result;
-	const struct keyring_borrow grant = { type, operation->part, operation->run };
+	const struct keyring_borrow grant = { type, operation->part, operation->run, true };
 	return keyring_use(Z, identity, &grant, type, operation->part, operation->workspace,
 			   true, context);
 }
@@ -803,7 +829,7 @@ enum zen_keyring_result zen_keyring_run_public_source(
 	if(data) {
 		memset(data, 0, total);
 		const size_t length = zen_keyring_decode_source(binding->source, wire, data);
-		const struct keyring_borrow grant = { type, operation->part, operation->run };
+		const struct keyring_borrow grant = { type, operation->part, operation->run, false };
 		struct keyring_native_operation native = { &grant, context, data, NULL, length, 0, data + offset };
 		bool succeeded = length && (leaf_len ? AMCL_(scratch_run)(data + offset + operation->workspace,
 									leaf_len, keyring_native_operation, &native) :
@@ -859,7 +885,7 @@ enum zen_keyring_result zen_keyring_run_fsp(
 	if(!operation || !operation->run || operation->workspace < ZEN_FSP_SESSION_BYTES)
 		return ZEN_KEYRING_DENIED;
 	struct keyring_owner *owner = (struct keyring_owner *)Z->keyring_pool;
-	const struct keyring_borrow grant = { ZEN_KEYRING_FSP, ZEN_KEYRING_VALUE, keyring_fsp_borrow };
+	const struct keyring_borrow grant = { ZEN_KEYRING_FSP, ZEN_KEYRING_VALUE, keyring_fsp_borrow, false };
 	struct fsp_borrow_context args = { .map = owner->map, .operation = operation, .context = context };
 	size_t workspace = operation->workspace;
 	if(supplied) {
@@ -920,7 +946,7 @@ enum zen_keyring_result zen_keyring_run_kem(
 		struct keyring_kem_result *destination = &owner->map->kem[i];
 		if(destination->ready) continue;
 		struct kem_operation args = { operation, context, destination->value };
-		const struct keyring_borrow grant = { operation->type, ZEN_KEYRING_VALUE, keyring_kem_operation };
+		const struct keyring_borrow grant = { operation->type, ZEN_KEYRING_VALUE, keyring_kem_operation, false };
 		result = keyring_use(Z, identity, &grant, operation->type, ZEN_KEYRING_VALUE,
 				     operation->workspace, true, &args);
 		if(result == ZEN_KEYRING_OK) {
