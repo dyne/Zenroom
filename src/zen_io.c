@@ -48,14 +48,8 @@ extern int SEMIHOSTING_STDOUT_FILENO;
 extern int write_to_console(const char* str);
 #endif
 
-static int zen_stdout_reserve(lua_State *L, size_t need) {
-  zenroom_t *Z = zen_get_context(L);
-  if (!Z || !Z->stdout_buf) return 1;
-  if (Z->stdout_pos + need > Z->stdout_len) {
-    luaL_error(L, "No space left in output buffer");
-    return 0;
-  }
-  return 1;
+static int zen_stdout_fits(const zenroom_t *Z, size_t need) {
+  return Z->stdout_pos <= Z->stdout_len && need <= Z->stdout_len - Z->stdout_pos;
 }
 
 static int zen_stderr_reserve(lua_State *L, size_t need, const char *msg) {
@@ -76,8 +70,8 @@ static int zen_print (lua_State *L) {
   
   if(n_args == 0) {
 	if (Z && Z->stdout_buf) {
+	  if (!zen_stdout_fits(Z, 2)) return luaL_error(L, "No space left in output buffer");
 	  char *p = Z->stdout_buf+Z->stdout_pos;
-	  if (!zen_stdout_reserve(L, 2)) END(0);
 	  *p='\n'; Z->stdout_pos++;
 	  Z->stdout_buf[Z->stdout_pos] = '\0';
 	} else {
@@ -96,12 +90,12 @@ static int zen_print (lua_State *L) {
 	const octet *o = o_arg(L, i); SAFE_GOTO(o, "Could not allocate message to show");
 	
 	if (Z && Z->stdout_buf) {
-	  char *p = Z->stdout_buf+Z->stdout_pos;
 	  size_t required = o->len + (i < n_args ? 1 : 2);
-	  if (!zen_stdout_reserve(L, required)) {
+	  if (!zen_stdout_fits(Z, required)) {
 		o_free(L,o);
-		goto end;
+		return luaL_error(L, "No space left in output buffer");
 	  }
+	  char *p = Z->stdout_buf+Z->stdout_pos;
 	  memcpy(p, o->val, o->len);
 	  Z->stdout_pos += o->len;
 	  if(i < n_args) {
@@ -195,9 +189,8 @@ static int zen_write (lua_State *L) {
   char *failed_msg = NULL;
   const octet *o = o_arg(L, 1); SAFE_GOTO(o, "Could not allocate message to show");
   if (Z && Z->stdout_buf) {
+	SAFE_GOTO(zen_stdout_fits(Z, o->len + 1), "No space left in output buffer");
 	char *p = Z->stdout_buf+Z->stdout_pos;
-	if (!zen_stdout_reserve(L, o->len + 1))
-	  goto end;
 	memcpy(p, o->val, o->len);
 	Z->stdout_pos += o->len;
 	Z->stdout_buf[Z->stdout_pos] = '\0';

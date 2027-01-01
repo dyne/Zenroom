@@ -225,7 +225,7 @@ static void zen_init_defaults(zenroom_t *ZZ) {
 	memset(ZZ, 0, sizeof(*ZZ));
 	ZZ->scope = SCOPE_FULL;
 	ZZ->debuglevel = 2;
-	ZZ->exitcode = 1; // success
+	ZZ->exitcode = ERR_GENERIC;
 #if defined(__EMSCRIPTEN__)
 	ZZ->logformat = LOG_JSON;
 #else
@@ -859,6 +859,7 @@ static int zen_exec_protected(zenroom_t *Z, const char *script, bool zencode,
 			      const struct zen_keyring_request_inputs *inputs) {
 	lua_State *L = Z->lua;
 	if(!zen_keyring_enter(Z, ZEN_KEYRING_REQUEST)) return ERR_GENERIC;
+	Z->exitcode = ERR_GENERIC;
 	if(!inputs) zen_keyring_deny_ingress(Z);
 	const char *initial_error = zencode ? "Zencode init error" : "Lua script error:";
 	struct zen_exec_args args = { .script = script, .stage_error = initial_error,
@@ -951,19 +952,15 @@ int zen_exec_lua(zenroom_t *ZZ, const char *script) {
 	return zen_exec_protected(ZZ, script, false, NULL);
 }
 
+static void reset_empty_execution_buffers(zenroom_t *Z) {
+  if(Z->stdout_buf && Z->stdout_len && !Z->stdout_pos) Z->stdout_buf[0] = '\0';
+  if(Z->stderr_buf && Z->stderr_len && !Z->stderr_pos) Z->stderr_buf[0] = '\0';
+}
+
 int _check_script_arg(zenroom_t *ZZ, const char *s) {
-  if(!s) {
-    zerror(ZZ->lua, "NULL string as script argument");
-    zerror(ZZ->lua, "Execution aborted");
-    zen_teardown(ZZ);
-#ifdef __EMSCRIPTEN__
-    EM_ASM({Module.exec_error();});
-    EM_ASM(Module.onAbort(););
-#endif
-    return ERR_INIT;
-  }
-  if(s[0] == '\0') {
-    zerror(ZZ->lua, "Empty string as script argument");
+  if(!s || !*s) {
+    reset_empty_execution_buffers(ZZ);
+    zerror(ZZ->lua, "%s", s ? "Empty string as script argument" : "NULL string as script argument");
     zerror(ZZ->lua, "Execution aborted");
     zen_teardown(ZZ);
 #ifdef __EMSCRIPTEN__
@@ -1000,7 +997,10 @@ int _check_zenroom_init(zenroom_t *zz) {
 
 int _check_zenroom_result(zenroom_t *zz) {
   int exitcode = zz->exitcode;
+  reset_empty_execution_buffers(zz);
   if(exitcode != SUCCESS) {
+    if(zz->stdout_buf && zz->stdout_pos)
+      zen_memory_zero(zz->stdout_buf, zz->stdout_pos);
     zerror(zz->lua, "Execution aborted with errors.");
   } else {
     act(zz->lua, "Zenroom execution completed.");
@@ -1050,7 +1050,7 @@ int zencode_exec(const char *script, const char *conf, const char *keys, const c
 	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
 	if (side && _check_script_arg(Z, side) != SUCCESS) return ERR_INIT;
 
-	zen_exec_zencode_inputs(Z, script, k, d, e, side);
+	Z->exitcode = zen_exec_zencode_inputs(Z, script, k, d, e, side);
 	return( _check_zenroom_result(Z) );
 }
 
@@ -1068,7 +1068,7 @@ int zenroom_exec(const char *script, const char *conf, const char *keys, const c
 	if (_check_zenroom_init(Z) != SUCCESS) return ERR_INIT;
 	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
 
-	zen_exec_lua(Z, script);
+	Z->exitcode = zen_exec_lua(Z, script);
 	return( _check_zenroom_result(Z));
 }
 
@@ -1086,16 +1086,20 @@ int zencode_exec_tobuf(const char *script, const char *conf, const char *keys, c
 	_resolve_context_mode(x, &x, &side);
 
 	zenroom_t *Z = zen_init_extra(c, NULL, NULL, NULL, x);
-	if (_check_zenroom_init(Z) != SUCCESS) return ERR_INIT;
-	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
+	if (_check_zenroom_init(Z) != SUCCESS) {
+		if (stdout_buf && stdout_len) stdout_buf[0] = '\0';
+		if (stderr_buf && stderr_len) stderr_buf[0] = '\0';
+		return ERR_INIT;
+	}
 
 	// setup stdout and stderr buffers
 	Z->stdout_buf = stdout_buf;
 	Z->stdout_len = stdout_len;
 	Z->stderr_buf = stderr_buf;
 	Z->stderr_len = stderr_len;
+	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
 	if (side && _check_script_arg(Z, side) != SUCCESS) return ERR_INIT;
-	zen_exec_zencode_inputs(Z, script, k, d, e, side);
+	Z->exitcode = zen_exec_zencode_inputs(Z, script, k, d, e, side);
 	return( _check_zenroom_result(Z));
 }
 
@@ -1113,15 +1117,19 @@ int zenroom_exec_tobuf(const char *script, const char *conf, const char *keys, c
 	x = context ? (context[0] == '\0') ? NULL : context : NULL;
 
 	zenroom_t *Z = zen_init_extra(c, k, d, e, x);
-	if (_check_zenroom_init(Z) != SUCCESS) return ERR_INIT;
-	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
+	if (_check_zenroom_init(Z) != SUCCESS) {
+		if (stdout_buf && stdout_len) stdout_buf[0] = '\0';
+		if (stderr_buf && stderr_len) stderr_buf[0] = '\0';
+		return ERR_INIT;
+	}
 
 	// setup stdout and stderr buffers
 	Z->stdout_buf = stdout_buf;
 	Z->stdout_len = stdout_len;
 	Z->stderr_buf = stderr_buf;
 	Z->stderr_len = stderr_len;
-	zen_exec_lua(Z, script);
+	if (_check_script_arg(Z, script) != SUCCESS) return ERR_INIT;
+	Z->exitcode = zen_exec_lua(Z, script);
 	return( _check_zenroom_result(Z));
 }
 

@@ -178,3 +178,16 @@ EOF
     assert_line --partial "No space left in output buffer"
     assert_line --partial "Abort on error code"
 }
+
+@test "Execution status :: CLI, executors and C buffers agree on shared cases" {
+    python3 "$T/execution_status.py" "$R"
+}
+
+@test "Execution status :: masking failure codes breaks the shared status check" {
+    run python3 "$T/execution_status.py" "$R" --ignore-status
+    assert_failure
+    assert_line --partial "executor/lua-output-before-error: expected status 1, got 0"
+    run python3 "$T/execution_status.py" "$R" --flatten-status
+    assert_failure
+    assert_line --partial "executor/lua-distinct-exit-code: expected status 7, got 1"
+}
