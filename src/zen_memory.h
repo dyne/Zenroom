@@ -1,8 +1,8 @@
 /* This file is part of Zenroom (https://zenroom.dyne.org)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
-#ifndef ZEN_MEMORY_H
-#define ZEN_MEMORY_H
+#ifndef SRC_ZEN_MEMORY_H_
+#define SRC_ZEN_MEMORY_H_
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -20,4 +20,4 @@ static inline void zen_memory_free(void *buffer, size_t len) {
 	free(buffer);
 }
 
-#endif
+#endif  // SRC_ZEN_MEMORY_H_

@@ -1,8 +1,8 @@
 /* This file is part of Zenroom (https://zenroom.dyne.org)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
-#ifndef ZEN_KEYRING_RNG_H
-#define ZEN_KEYRING_RNG_H
+#ifndef SRC_ZEN_KEYRING_RNG_H_
+#define SRC_ZEN_KEYRING_RNG_H_
 
 #include <stdbool.h>
 #include <zenroom.h>
@@ -20,4 +20,4 @@ HEDLEY_PRIVATE bool zen_rng_curve_scalar(zenroom_t *Z, BIG output, BIG order, DB
 HEDLEY_PRIVATE bool zen_rng_rsa_keypair(zenroom_t *Z, rsa_private_key_4096 *private,
 					rsa_public_key_4096 *public, RSA_4096_key_workspace *work);
 
-#endif
+#endif  // SRC_ZEN_KEYRING_RNG_H_

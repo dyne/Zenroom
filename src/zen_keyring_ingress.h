@@ -1,8 +1,8 @@
 /* This file is part of Zenroom (https://zenroom.dyne.org)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
-#ifndef ZEN_KEYRING_INGRESS_H
-#define ZEN_KEYRING_INGRESS_H
+#ifndef SRC_ZEN_KEYRING_INGRESS_H_
+#define SRC_ZEN_KEYRING_INGRESS_H_
 
 #include <zen_keyring_pool.h>
 #include <zen_keyring_egress.h>
@@ -149,4 +149,4 @@ HEDLEY_PRIVATE bool zen_keyring_decode_slot(
 	struct zen_keyring_wire_slot *slot, unsigned char *first, unsigned char *second,
 	unsigned char *scratch, size_t *first_len, size_t *second_len);
 
-#endif
+#endif  // SRC_ZEN_KEYRING_INGRESS_H_
